@@ -243,6 +243,22 @@
         - ansible_facts['os_family'] == 'Debian'
         - __verify_aa_status.rc == 0
 
+    - name: Verify | Get profile modes as JSON (Debian)
+      ansible.builtin.command:
+        cmd: aa-status --json
+      register: __verify_aa_status_json
+      changed_when: false
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Verify | Check listed profile was set to enforce mode (Debian)
+      ansible.builtin.assert:
+        that:
+          - >-
+            (__verify_aa_status_json.stdout | from_json).profiles.get('/usr/bin/irssi')
+            == 'enforce'
+        fail_msg: '/usr/bin/irssi from apparmor_enforce_profiles is not in enforce mode'
+      when: ansible_facts['os_family'] == 'Debian'
+
     - name: Verify | Check apparmor service is running (Debian)
       ansible.builtin.systemd_service:
         name: apparmor.service

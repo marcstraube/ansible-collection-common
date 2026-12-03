@@ -51,11 +51,19 @@ needed.
 
 ### Profile Management
 
-| Variable                     | Default                                 | Description                      |
-|------------------------------|-----------------------------------------|----------------------------------|
-| `apparmor_enforce_profiles`  | `['/usr/sbin/tcpdump', '/usr/bin/man']` | Profiles to set in enforce mode  |
-| `apparmor_complain_profiles` | `[]`                                    | Profiles to set in complain mode |
-| `apparmor_disable_profiles`  | `[]`                                    | Profiles to disable              |
+| Variable                     | Default | Description                      |
+|------------------------------|---------|----------------------------------|
+| `apparmor_enforce_profiles`  | `[]`    | Profiles to set in enforce mode  |
+| `apparmor_complain_profiles` | `[]`    | Profiles to set in complain mode |
+| `apparmor_disable_profiles`  | `[]`    | Profiles to disable              |
+
+A profile in `apparmor_enforce_profiles` that is missing from `/etc/apparmor.d/`
+is copied from `/usr/share/apparmor/extra-profiles/`. Upstream marks those
+profiles as less mature than the ones in `/etc/apparmor.d/`; some no longer
+match current software (on Arch Linux the `usr.bin.man` profile stops `man`
+from reading `/etc/man_db.conf`). Test each profile in complain mode before
+enforcing it. A profile that does not exist on the host is skipped without
+failing the run.
 
 ### Custom Profiles
 
@@ -106,9 +114,9 @@ needed.
   ansible.builtin.include_role:
     name: marcstraube.common.apparmor
   vars:
+    # Debian: the tcpdump package ships /etc/apparmor.d/usr.bin.tcpdump
     apparmor_enforce_profiles:
-      - '/usr/sbin/tcpdump'
-      - '/usr/bin/man'
+      - '/usr/bin/tcpdump'
     apparmor_complain_profiles:
       - '/usr/sbin/dnsmasq'
     apparmor_tunables:

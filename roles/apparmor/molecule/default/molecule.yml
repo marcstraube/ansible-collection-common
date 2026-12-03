@@ -35,6 +35,10 @@ provisioner:
       apparmor-debian-trixie:
         ansible_port: 2223
         ansible_python_interpreter: /usr/bin/python3
+        # Exercises the enforce path: apparmor-profiles-extra ships this
+        # profile in complain mode. Arch keeps the empty default list.
+        apparmor_enforce_profiles:
+          - '/usr/bin/irssi'
         ansible_ssh_private_key_file: >-
           {{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY')
           }}/.vagrant/machines/apparmor-debian-trixie/virtualbox/private_key
@@ -51,11 +55,6 @@ provisioner:
         # Centralized test configuration variables
         apparmor_enabled: true
         apparmor_utils_enabled: true
-
-        # Test profiles
-        apparmor_enforce_profiles:
-          - '/usr/sbin/tcpdump'
-          - '/usr/bin/man'
 
         # Test tunables
         apparmor_tunables:
