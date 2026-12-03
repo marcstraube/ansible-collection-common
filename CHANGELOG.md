@@ -2,6 +2,17 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 3.2.7 (2026-12-03)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix(clamav): listen on clamav_socket through the packaged socket unit by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/660
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-common/compare/v3.2.6...v3.2.7
+
 ## 3.2.6 (2026-12-03)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->

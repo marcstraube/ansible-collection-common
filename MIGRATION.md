@@ -15,6 +15,8 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v3.2.7 - 2026-12-03
+
 ### `clamav` — clamd listens on `clamav_socket` on Arch Linux and Debian
 
 On Arch Linux and Debian clamd is started through the packaged socket unit
