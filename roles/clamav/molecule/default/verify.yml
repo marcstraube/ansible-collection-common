@@ -37,6 +37,7 @@
 
     - name: Verify | Set config path facts
       ansible.builtin.set_fact:
+        __verify_clamd_socket_path: '/run/clamav/clamd.sock'  # clamav_socket default
         __verify_clamd_conf_path: >-
           {{ '/etc/clamd.d/scan.conf' if ansible_facts['os_family'] == 'RedHat'
           else '/etc/clamav/clamd.conf' }}
@@ -256,6 +257,76 @@
           - __verify_daemon_pid.stdout | trim not in ['', '0']
         fail_msg: 'The ClamAV daemon {{ __clamav_daemon_service }} is not running'
         success_msg: 'The ClamAV daemon runs with PID {{ __verify_daemon_pid.stdout | trim }}'
+
+    # Clients use clamav_socket: it must exist with the role's mode and reach
+    # clamd, also where the packaged socket unit hands clamd its socket.
+    # Rocky has no socket unit: clamd creates the socket only after loading
+    # the database, hence the retries.
+    - name: Verify | Stat the clamd socket
+      ansible.builtin.stat:
+        path: '{{ __verify_clamd_socket_path }}'
+      register: __verify_clamd_socket
+      until: __verify_clamd_socket.stat.exists
+      retries: 10
+      delay: 3
+
+    - name: Verify | Assert the clamd socket exists with the role mode
+      ansible.builtin.assert:
+        that:
+          - __verify_clamd_socket.stat.issock
+          - __verify_clamd_socket.stat.mode == '0660'
+        fail_msg: >-
+          {{ __verify_clamd_socket_path }} is not a socket with mode 0660
+          (mode {{ __verify_clamd_socket.stat.mode | default('none') }})
+
+    - name: Verify | Assert the socket unit sets owner and group of the socket
+      ansible.builtin.assert:
+        that:
+          - __verify_clamd_socket.stat.pw_name == __clamav_user
+          - __verify_clamd_socket.stat.gr_name == __clamav_group
+        fail_msg: >-
+          {{ __verify_clamd_socket_path }} belongs to
+          {{ __verify_clamd_socket.stat.pw_name }}:{{ __verify_clamd_socket.stat.gr_name }}
+      when: __clamav_daemon_socket | length > 0
+
+    - name: Verify | Send PING to clamd on its socket
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_facts["python"]["executable"] }}'
+          - '-c'
+          - |
+            import socket, sys
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(10)
+            s.connect(sys.argv[1])
+            s.sendall(b'zPING\0')
+            print(s.recv(64).decode().strip('\0\n'))
+          - '{{ __verify_clamd_socket_path }}'
+      register: __verify_clamd_ping
+      changed_when: false
+
+    - name: Verify | Assert clamd answers PONG
+      ansible.builtin.assert:
+        that:
+          - __verify_clamd_ping.stdout == 'PONG'
+        fail_msg: 'clamd answered {{ __verify_clamd_ping.stdout }} instead of PONG'
+
+    - name: Verify | Read the listen drop-in of the clamd socket unit
+      ansible.builtin.slurp:
+        src: '/etc/systemd/system/{{ __clamav_daemon_socket }}.d/10-listen.conf'
+      register: __verify_socket_dropin
+      when: __clamav_daemon_socket | length > 0
+
+    - name: Verify | Assert the drop-in listens on clamav_socket only
+      ansible.builtin.assert:
+        that:
+          - __verify_dropin_listen == ['ListenStream=', 'ListenStream=' ~ __verify_clamd_socket_path]
+        fail_msg: 'Unexpected listen lines in the drop-in: {{ __verify_dropin_listen }}'
+      vars:
+        __verify_dropin_listen: >-
+          {{ (__verify_socket_dropin.content | b64decode).splitlines()
+             | select('match', '^ListenStream=') | list }}
+      when: __clamav_daemon_socket | length > 0
 
     #
     # Targeted package update (side_effect rolled the packages back and ran

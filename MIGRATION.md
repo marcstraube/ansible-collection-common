@@ -15,6 +15,32 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `clamav` — clamd listens on `clamav_socket` on Arch Linux and Debian
+
+On Arch Linux and Debian clamd is started through the packaged socket unit
+`clamav-daemon.socket`, which listens on `/run/clamav/clamd.ctl`; clamd then
+ignores `LocalSocket` from `clamd.conf`, so `clamav_socket` (default
+`/run/clamav/clamd.sock`) never existed and clients configured with it, such
+as rspamd, could not reach clamd. The role now deploys the drop-in
+`/etc/systemd/system/clamav-daemon.socket.d/10-listen.conf`, and the socket
+unit listens on `clamav_socket` (plus `clamav_tcp_addr`:`clamav_tcp_socket`
+when set) with `clamav_socket_mode` and the clamav group or
+`clamav_socket_group`.
+
+#### Required action
+
+- Clients that connect to `/run/clamav/clamd.ctl` lose the socket: point them
+  to `clamav_socket`, or set `clamav_socket: '/run/clamav/clamd.ctl'`.
+- `clamav_tcp_socket` had no effect on Arch Linux and Debian so far. When it
+  is set, clamd now listens on `clamav_tcp_addr`:`clamav_tcp_socket`: check
+  the bind address and `clamav_firewalld_enabled` before the update.
+- With `clamav_daemon_enabled: false` the socket unit is now stopped and
+  disabled as well.
+- The socket mode changes from the unit default `0666` to
+  `clamav_socket_mode` (`0660`): users of the socket need the clamav group or
+  `clamav_socket_group` (`clamav_postfix_integration_enabled` and
+  `clamav_rspamd_integration_enabled` add postfix and rspamd).
+
 ## v3.2.6 - 2026-12-03
 
 ### `apparmor` — no profile is enforced by default

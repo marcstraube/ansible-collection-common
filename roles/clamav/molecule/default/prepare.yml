@@ -127,6 +127,29 @@
           ExecStart=/usr/sbin/clamd --foreground -c /etc/clamd.d/scan.conf
       when: ansible_facts['os_family'] == 'RedHat'
 
+    # The packaged socket unit has the same database condition; without the
+    # reset it stays inactive and clamd falls back to binding LocalSocket
+    # itself, which would hide how the socket is set up on real hosts
+    - name: Prepare | Create systemd override directory for the clamd socket
+      ansible.builtin.file:
+        path: /etc/systemd/system/clamav-daemon.socket.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: ansible_facts['os_family'] in ['Archlinux', 'Debian']
+
+    - name: Prepare | Deploy systemd override for the clamd socket
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/clamav-daemon.socket.d/override.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          ConditionPathExistsGlob=
+      when: ansible_facts['os_family'] in ['Archlinux', 'Debian']
+
     - name: Prepare | Create systemd override directory for freshclam
       ansible.builtin.file:
         path: /etc/systemd/system/clamav-freshclam.service.d

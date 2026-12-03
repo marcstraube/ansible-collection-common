@@ -6,6 +6,7 @@ __clamav_packages:
 __clamav_milter_packages:
   - 'clamav-milter'
 __clamav_daemon_service: 'clamd@scan'
+__clamav_daemon_socket: ''  # no socket unit, clamd binds LocalSocket itself
 __clamav_freshclam_service: 'clamav-freshclam'
 __clamav_milter_service: 'clamav-milter'
 __clamav_config_dir: '/etc/clamd.d'
