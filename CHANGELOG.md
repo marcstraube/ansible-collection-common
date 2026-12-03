@@ -2,6 +2,17 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 3.2.6 (2026-12-03)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix(apparmor): enforce no extra profile by default by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/654
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-common/compare/v3.2.5...v3.2.6
+
 ## 3.2.5 (2026-11-26)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
