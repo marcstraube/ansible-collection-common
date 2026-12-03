@@ -46,6 +46,18 @@
   tags:
     - always
 
+- name: Main | Warn about deprecated variables
+  ansible.builtin.debug:
+    msg: >-
+      clamav_rspamd_integration_enabled is deprecated and will be removed in
+      4.0 (#665). Set rspamd_socket_groups of marcstraube.server.rspamd to the
+      group of the clamd socket instead.
+  when:
+    - clamav_enabled | bool
+    - clamav_rspamd_integration_enabled | bool
+  tags:
+    - always
+
 # A mapping selects the minimum by '<os_family>-<major>', then
 # '<os_family>'. A host without a matching key fails here, before any
 # change, so a platform left out of the mapping cannot pass unchecked.
