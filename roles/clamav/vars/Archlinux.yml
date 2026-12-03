@@ -3,6 +3,7 @@ __clamav_packages:
   - 'clamav'
 __clamav_milter_packages: []  # milter binary included in clamav package
 __clamav_daemon_service: 'clamav-daemon.service'
+__clamav_daemon_socket: 'clamav-daemon.socket'  # socket activation, packaged unit
 __clamav_freshclam_service: 'clamav-freshclam.service'
 __clamav_milter_service: ''  # no systemd unit on Arch
 __clamav_config_dir: '/etc/clamav'

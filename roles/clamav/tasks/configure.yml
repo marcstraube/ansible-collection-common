@@ -44,6 +44,52 @@
     mode: '0644'
   notify: Restart ClamAV daemon
 
+# On Arch Linux and Debian the packaged socket unit owns the listening
+# sockets (clamd ignores LocalSocket/TCPSocket when systemd passes them);
+# the drop-in makes it listen on the paths of clamd.conf
+- name: Configure | Create drop-in directory of the clamd socket unit
+  ansible.builtin.file:
+    path: '/etc/systemd/system/{{ __clamav_daemon_socket }}.d'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __clamav_daemon_socket | length > 0
+
+- name: Configure | Deploy listen drop-in of the clamd socket unit
+  ansible.builtin.template:
+    src: 'clamd-socket.conf.j2'
+    dest: '/etc/systemd/system/{{ __clamav_daemon_socket }}.d/10-listen.conf'
+    owner: root
+    group: root
+    mode: '0644'
+  register: __clamav_socket_dropin
+  when: __clamav_daemon_socket | length > 0
+
+# Applied right away rather than through handlers: a run that fails before
+# the handlers would leave the socket on the packaged path, and the next run
+# finds the drop-in unchanged. systemd refuses to restart a socket unit while
+# its service is active, so the daemon is stopped first; service.yml starts
+# it again on the new socket.
+- name: Configure | Reload systemd for the clamd socket drop-in  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: __clamav_socket_dropin is changed
+
+- name: Configure | Stop the ClamAV daemon for the socket change  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    name: '{{ __clamav_daemon_service }}'
+    state: stopped
+  when: __clamav_socket_dropin is changed
+
+- name: Configure | Restart the clamd socket unit on the new listen address  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    name: '{{ __clamav_daemon_socket }}'
+    state: restarted
+  when:
+    - __clamav_socket_dropin is changed
+    - clamav_daemon_enabled | bool
+
 - name: Configure | Deploy freshclam.conf
   ansible.builtin.template:
     src: 'freshclam.conf.j2'

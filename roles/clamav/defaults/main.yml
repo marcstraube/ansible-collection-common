@@ -53,7 +53,8 @@ clamav_socket: '/run/clamav/clamd.sock'
 # Unix socket file permissions
 clamav_socket_mode: '0660'
 
-# Additional group for socket access (e.g. 'postfix')
+# Group of the socket (replaces the clamav group, so clients added to that
+# group by the integrations lose access); empty keeps the clamav group
 clamav_socket_group: ''
 
 # TCP socket port (leave empty to disable TCP listening)
