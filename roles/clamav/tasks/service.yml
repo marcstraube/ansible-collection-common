@@ -1,4 +1,13 @@
 ---
+# The packaged socket unit activates clamd on the first connection: it
+# follows the daemon toggle, so a disabled daemon leaves no listener
+- name: Service | Manage the clamd socket unit
+  ansible.builtin.systemd_service:
+    name: '{{ __clamav_daemon_socket }}'
+    enabled: "{{ clamav_daemon_enabled | bool }}"
+    state: "{{ clamav_daemon_enabled | bool | ternary('started', 'stopped') }}"
+  when: __clamav_daemon_socket | length > 0
+
 - name: Service | Manage ClamAV daemon
   ansible.builtin.systemd_service:
     name: '{{ __clamav_daemon_service }}'
