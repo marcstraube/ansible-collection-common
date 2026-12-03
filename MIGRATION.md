@@ -15,6 +15,32 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `apparmor` — no profile is enforced by default
+
+`apparmor_enforce_profiles` now defaults to `[]`; it was `['/usr/bin/man']`.
+On Arch Linux the role copied the upstream extra profile `usr.bin.man` to
+`/etc/apparmor.d/` and enforced it, which stops `man` from reading
+`/etc/man_db.conf` and breaks every `man` call.
+
+#### Required action
+
+- Arch Linux hosts that already ran the role keep the copied profile in
+  enforce mode. Disable it once by hand with
+  `aa-disable /etc/apparmor.d/usr.bin.man`, or list it in the Arch-only
+  host or group vars for one run:
+
+  ```yaml
+  apparmor_disable_profiles:
+    - '/usr/bin/man'
+  ```
+
+  The role only disables a loaded profile. On a host where AppArmor is not
+  active yet, delete `/etc/apparmor.d/usr.bin.man` instead.
+- Debian hosts need no action: the role never copied `usr.bin.man` there,
+  man-db ships its own maintained profile. Do not disable it.
+- To keep enforcing a profile, list it in `apparmor_enforce_profiles` in the
+  inventory.
+
 ## v3.2.5 - 2026-11-26
 
 ### `aide` — changes no longer fail `aide-check.service`

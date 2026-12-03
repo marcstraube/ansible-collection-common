@@ -23,9 +23,11 @@ apparmor_securityfs: '/sys/kernel/security'
 # Profile Management
 #
 
-# Profiles to put in enforce mode (list of binary paths)
-apparmor_enforce_profiles:
-  - '/usr/bin/man'
+# Profiles to put in enforce mode (list of binary paths). A profile missing
+# from /etc/apparmor.d/ is copied from /usr/share/apparmor/extra-profiles/;
+# those upstream profiles are not maintained and can break the program they
+# confine, so test each one before enforcing it
+apparmor_enforce_profiles: []
 
 # Profiles to put in complain mode
 apparmor_complain_profiles: []
