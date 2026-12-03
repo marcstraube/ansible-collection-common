@@ -163,6 +163,15 @@ See `defaults/main.yml` for all scan, heuristic, bytecode, and structured data d
 | `clamav_postfix_integration_enabled` | `false` | Add postfix user to clamav group |
 | `clamav_rspamd_integration_enabled`  | `false` | Socket accessible by rspamd      |
 
+> **Deprecation:** `clamav_rspamd_integration_enabled` will be removed in
+> 4.0 (#665). It adds the rspamd service user (`rspamd` on Arch Linux,
+> `_rspamd` on Debian and RedHat) to `clamav_group` only when rspamd is
+> already installed, and it does not restart rspamd, so a running rspamd
+> keeps its old groups. With `marcstraube.server.rspamd`, set
+> `rspamd_socket_groups` there instead: it adds its own user and restarts
+> rspamd when needed. Use the group of the clamd socket: `clamav`,
+> `clamscan` on RedHat, or `clamav_socket_group` when set.
+
 ### Firewall
 
 | Variable                   | Default    | Description                |

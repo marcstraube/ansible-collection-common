@@ -4,9 +4,9 @@
   gather_facts: true
 
   vars:
-    # Disable postfix/rspamd integration for testing
+    # rspamd integration against the stand-in user from prepare.yml
     clamav_postfix_integration_enabled: false
-    clamav_rspamd_integration_enabled: false
+    clamav_rspamd_integration_enabled: true
     # Disable freshclam for faster testing (no DB download)
     clamav_freshclam_enabled: false
     # Run the daemon on the test signature database from prepare.yml, so

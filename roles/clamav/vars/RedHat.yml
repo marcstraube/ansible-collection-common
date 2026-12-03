@@ -15,6 +15,7 @@ __clamav_freshclam_config_file: '/etc/freshclam.conf'
 __clamav_milter_config_file: '/etc/mail/clamav-milter.conf'
 __clamav_user: 'clamscan'
 __clamav_group: 'clamscan'
+__clamav_rspamd_user: '_rspamd'  # service user of the rspamd package
 __clamav_apparmor_profile: ''  # not applicable (SELinux)
 
 # Installed packages a targeted update moves along (the EPEL clamav,
