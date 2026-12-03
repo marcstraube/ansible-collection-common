@@ -15,6 +15,8 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v3.2.6 - 2026-12-03
+
 ### `apparmor` — no profile is enforced by default
 
 `apparmor_enforce_profiles` now defaults to `[]`; it was `['/usr/bin/man']`.
