@@ -311,6 +311,47 @@
           - __verify_clamd_ping.stdout == 'PONG'
         fail_msg: 'clamd answered {{ __verify_clamd_ping.stdout }} instead of PONG'
 
+    # clamav_rspamd_integration_enabled: the rspamd user of the platform is in
+    # the clamav group and reaches clamd as itself
+    - name: Verify | Read the members of the clamav group
+      ansible.builtin.getent:
+        database: group
+        key: '{{ __clamav_group }}'
+
+    - name: Verify | Assert the rspamd user is in the clamav group
+      ansible.builtin.assert:
+        that:
+          - __clamav_rspamd_user in ansible_facts['getent_group'][__clamav_group][2].split(',')
+        fail_msg: >-
+          {{ __clamav_rspamd_user }} is not a member of {{ __clamav_group }}
+          (members: {{ ansible_facts['getent_group'][__clamav_group][2] }})
+
+    - name: Verify | Send PING to clamd as the rspamd user
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - '-u'
+          - '{{ __clamav_rspamd_user }}'
+          - '--'
+          - '{{ ansible_facts["python"]["executable"] }}'
+          - '-c'
+          - |
+            import socket, sys
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(10)
+            s.connect(sys.argv[1])
+            s.sendall(b'zPING\0')
+            print(s.recv(64).decode().strip('\0\n'))
+          - '{{ __verify_clamd_socket_path }}'
+      register: __verify_rspamd_ping
+      changed_when: false
+
+    - name: Verify | Assert clamd answers PONG to the rspamd user
+      ansible.builtin.assert:
+        that:
+          - __verify_rspamd_ping.stdout == 'PONG'
+        fail_msg: 'clamd answered {{ __verify_rspamd_ping.stdout }} to {{ __clamav_rspamd_user }}'
+
     - name: Verify | Read the listen drop-in of the clamd socket unit
       ansible.builtin.slurp:
         src: '/etc/systemd/system/{{ __clamav_daemon_socket }}.d/10-listen.conf'

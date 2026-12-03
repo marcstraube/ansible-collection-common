@@ -15,6 +15,7 @@ __clamav_freshclam_config_file: '/etc/clamav/freshclam.conf'
 __clamav_milter_config_file: '/etc/clamav/clamav-milter.conf'
 __clamav_user: 'clamav'
 __clamav_group: 'clamav'
+__clamav_rspamd_user: '_rspamd'  # service user of the rspamd package
 __clamav_apparmor_profile: 'usr.sbin.clamd'
 
 # Installed packages a targeted update moves along (clamav, clamav-base,

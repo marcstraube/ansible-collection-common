@@ -53,6 +53,16 @@
       retries: 3
       delay: 5
 
+    # Stand-in for the service user of the rspamd package (the role adds it
+    # to the clamav group), named as on the platform
+    - name: Prepare | Create a stand-in rspamd user
+      ansible.builtin.user:
+        name: "{{ 'rspamd' if ansible_facts['os_family'] == 'Archlinux' else '_rspamd' }}"
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+        state: present
+
     # ClamAV daemon may fail to start in containers without override. The
     # Arch and Debian units also require the official daily database
     # (ConditionPathExistsGlob); the tests run clamd on the test signature

@@ -135,20 +135,33 @@
 - name: Configure | Check if rspamd user exists
   ansible.builtin.getent:
     database: passwd
-    key: _rspamd
-  register: __clamav_rspamd_user
+    key: '{{ __clamav_rspamd_user }}'
+  register: __clamav_rspamd_user_lookup
   failed_when: false
   when: clamav_rspamd_integration_enabled | bool
 
 - name: Configure | Add rspamd to clamav group
   ansible.builtin.user:
-    name: _rspamd
+    name: '{{ __clamav_rspamd_user }}'
     groups: '{{ clamav_group | default(__clamav_group, true) }}'
     append: true
   when:
     - clamav_rspamd_integration_enabled | bool
-    - __clamav_rspamd_user.ansible_facts.getent_passwd is defined
-    - __clamav_rspamd_user.ansible_facts.getent_passwd._rspamd is defined
+    - __clamav_rspamd_user_lookup.ansible_facts.getent_passwd is defined
+    - __clamav_rspamd_user_lookup.ansible_facts.getent_passwd[__clamav_rspamd_user] is defined
+
+# rspamd is usually installed after this role (mail play after the base
+# system): make the skipped membership visible in the run
+- name: Configure | Report the missing rspamd user
+  ansible.builtin.debug:
+    msg: >-
+      The rspamd user {{ __clamav_rspamd_user }} does not exist yet, so it was
+      not added to the clamav group and rspamd cannot use {{ clamav_socket }}.
+      Run the role again after rspamd is installed and restart rspamd, or set
+      rspamd_socket_groups of marcstraube.server.rspamd.
+  when:
+    - clamav_rspamd_integration_enabled | bool
+    - __clamav_rspamd_user_lookup.ansible_facts.getent_passwd[__clamav_rspamd_user] is not defined
 
 #
 # Initial Database Download
