@@ -2,6 +2,17 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 3.2.8 (2026-12-03)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix(clamav): add the rspamd user of the platform to the clamav group by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/667
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-common/compare/v3.2.7...v3.2.8
+
 ## 3.2.7 (2026-12-03)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
