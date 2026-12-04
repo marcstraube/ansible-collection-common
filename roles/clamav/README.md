@@ -128,11 +128,25 @@ system-update,clamav`) to restart the services after it.
 
 ### Socket / Network
 
-| Variable            | Default                  | Description                 |
-|---------------------|--------------------------|-----------------------------|
-| `clamav_socket`     | `/run/clamav/clamd.sock` | Unix socket path            |
-| `clamav_tcp_socket` | `''`                     | TCP port (empty = disabled) |
-| `clamav_tcp_addr`   | `127.0.0.1`              | TCP bind address            |
+| Variable              | Default                  | Description                            |
+|-----------------------|--------------------------|----------------------------------------|
+| `clamav_socket`       | `/run/clamav/clamd.sock` | Unix socket path                       |
+| `clamav_socket_mode`  | `0660`                   | Mode of the Unix socket                |
+| `clamav_socket_group` | `''`                     | Group of the socket (empty = clamav)   |
+| `clamav_tcp_socket`   | `''`                     | TCP port (empty = disabled)            |
+| `clamav_tcp_addr`     | `127.0.0.1`              | TCP bind address (IP literal, no name) |
+
+On Arch Linux and Debian the package starts clamd through the socket unit
+`clamav-daemon.socket`, and clamd then takes its listening sockets from
+systemd instead of `LocalSocket`/`TCPSocket`. The role deploys the drop-in
+`/etc/systemd/system/clamav-daemon.socket.d/10-listen.conf`, so the unit
+listens on `clamav_socket` (and `clamav_tcp_addr`:`clamav_tcp_socket`) with
+the clamav user, `clamav_socket_group` (or the clamav group) and
+`clamav_socket_mode`. Local users who run `clamdscan` need that group. The
+socket unit is enabled and stopped together with the daemon
+(`clamav_daemon_enabled`). The TCP listener has no authentication: keep it on
+loopback unless a firewall limits it. RedHat/Rocky has no socket unit; there
+clamd creates the socket itself.
 
 ### Scanning Limits
 
@@ -148,6 +162,15 @@ See `defaults/main.yml` for all scan, heuristic, bytecode, and structured data d
 |--------------------------------------|---------|----------------------------------|
 | `clamav_postfix_integration_enabled` | `false` | Add postfix user to clamav group |
 | `clamav_rspamd_integration_enabled`  | `false` | Socket accessible by rspamd      |
+
+> **Deprecation:** `clamav_rspamd_integration_enabled` will be removed in
+> 4.0 (#665). It adds the rspamd service user (`rspamd` on Arch Linux,
+> `_rspamd` on Debian and RedHat) to `clamav_group` only when rspamd is
+> already installed, and it does not restart rspamd, so a running rspamd
+> keeps its old groups. With `marcstraube.server.rspamd`, set
+> `rspamd_socket_groups` there instead: it adds its own user and restarts
+> rspamd when needed. Use the group of the clamd socket: `clamav`,
+> `clamscan` on RedHat, or `clamav_socket_group` when set.
 
 ### Firewall
 
@@ -181,6 +204,7 @@ clamav_milter_extra_config:
 |----------------|------------------------|------------------------|------------------------|
 | User           | clamav                 | clamav                 | clamscan               |
 | Daemon service | clamav-daemon.service  | clamav-daemon          | clamd@scan             |
+| Socket unit    | clamav-daemon.socket   | clamav-daemon.socket   | (none)                 |
 | Config path    | /etc/clamav/clamd.conf | /etc/clamav/clamd.conf | /etc/clamd.d/scan.conf |
 
 ## Tags

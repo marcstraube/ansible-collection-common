@@ -15,6 +15,62 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v3.2.7 - 2026-12-03
+
+### `clamav` — clamd listens on `clamav_socket` on Arch Linux and Debian
+
+On Arch Linux and Debian clamd is started through the packaged socket unit
+`clamav-daemon.socket`, which listens on `/run/clamav/clamd.ctl`; clamd then
+ignores `LocalSocket` from `clamd.conf`, so `clamav_socket` (default
+`/run/clamav/clamd.sock`) never existed and clients configured with it, such
+as rspamd, could not reach clamd. The role now deploys the drop-in
+`/etc/systemd/system/clamav-daemon.socket.d/10-listen.conf`, and the socket
+unit listens on `clamav_socket` (plus `clamav_tcp_addr`:`clamav_tcp_socket`
+when set) with `clamav_socket_mode` and the clamav group or
+`clamav_socket_group`.
+
+#### Required action
+
+- Clients that connect to `/run/clamav/clamd.ctl` lose the socket: point them
+  to `clamav_socket`, or set `clamav_socket: '/run/clamav/clamd.ctl'`.
+- `clamav_tcp_socket` had no effect on Arch Linux and Debian so far. When it
+  is set, clamd now listens on `clamav_tcp_addr`:`clamav_tcp_socket`: check
+  the bind address and `clamav_firewalld_enabled` before the update.
+- With `clamav_daemon_enabled: false` the socket unit is now stopped and
+  disabled as well.
+- The socket mode changes from the unit default `0666` to
+  `clamav_socket_mode` (`0660`): users of the socket need the clamav group or
+  `clamav_socket_group` (`clamav_postfix_integration_enabled` and
+  `clamav_rspamd_integration_enabled` add postfix and rspamd).
+
+## v3.2.6 - 2026-12-03
+
+### `apparmor` — no profile is enforced by default
+
+`apparmor_enforce_profiles` now defaults to `[]`; it was `['/usr/bin/man']`.
+On Arch Linux the role copied the upstream extra profile `usr.bin.man` to
+`/etc/apparmor.d/` and enforced it, which stops `man` from reading
+`/etc/man_db.conf` and breaks every `man` call.
+
+#### Required action
+
+- Arch Linux hosts that already ran the role keep the copied profile in
+  enforce mode. Disable it once by hand with
+  `aa-disable /etc/apparmor.d/usr.bin.man`, or list it in the Arch-only
+  host or group vars for one run:
+
+  ```yaml
+  apparmor_disable_profiles:
+    - '/usr/bin/man'
+  ```
+
+  The role only disables a loaded profile. On a host where AppArmor is not
+  active yet, delete `/etc/apparmor.d/usr.bin.man` instead.
+- Debian hosts need no action: the role never copied `usr.bin.man` there,
+  man-db ships its own maintained profile. Do not disable it.
+- To keep enforcing a profile, list it in `apparmor_enforce_profiles` in the
+  inventory.
+
 ## v3.2.5 - 2026-11-26
 
 ### `aide` — changes no longer fail `aide-check.service`

@@ -53,7 +53,8 @@ clamav_socket: '/run/clamav/clamd.sock'
 # Unix socket file permissions
 clamav_socket_mode: '0660'
 
-# Additional group for socket access (e.g. 'postfix')
+# Group of the socket (replaces the clamav group, so clients added to that
+# group by the integrations lose access); empty keeps the clamav group
 clamav_socket_group: ''
 
 # TCP socket port (leave empty to disable TCP listening)
@@ -527,7 +528,8 @@ clamav_milter_whitelist_hosts: []
 # Add postfix user to clamav group for socket access
 clamav_postfix_integration_enabled: false
 
-# Ensure clamd socket is accessible by rspamd
+# Ensure clamd socket is accessible by rspamd. DEPRECATED, removed in 4.0:
+# use rspamd_socket_groups of marcstraube.server.rspamd instead (#665)
 clamav_rspamd_integration_enabled: false
 
 #

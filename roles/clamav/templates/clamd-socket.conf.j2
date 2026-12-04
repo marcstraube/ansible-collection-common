@@ -1,0 +1,13 @@
+{{ ansible_managed | default('Ansible managed') | comment }}
+#
+# clamd receives its listening sockets from this unit and then ignores
+# LocalSocket and TCPSocket in clamd.conf: listen where clamd.conf says
+[Socket]
+ListenStream=
+ListenStream={{ clamav_socket }}
+{% if clamav_tcp_socket %}
+ListenStream={{ ('[' ~ clamav_tcp_addr ~ ']') if ':' in clamav_tcp_addr else clamav_tcp_addr }}:{{ clamav_tcp_socket }}
+{% endif %}
+SocketUser={{ clamav_user | default(__clamav_user, true) }}
+SocketGroup={{ clamav_socket_group | default(clamav_group, true) | default(__clamav_group, true) }}
+SocketMode={{ clamav_socket_mode }}
