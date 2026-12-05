@@ -40,6 +40,9 @@ utils_disk_dust_enabled: false
 # df replacement with colourised filesystem overview (duf)
 utils_disk_duf_enabled: false
 
+# Duplicate file finder by size, checksum and byte comparison (fdupes)
+utils_disk_fdupes_enabled: false
+
 #
 # Secrets / Encryption
 #
