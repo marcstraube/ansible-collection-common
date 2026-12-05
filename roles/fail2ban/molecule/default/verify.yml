@@ -184,6 +184,16 @@
           - "'[sshd-ddos]' in sshd_text"
         fail_msg: 'sshd.local does not contain expected settings'
 
+    - name: Verify | Assert each SSH jail has its detection window
+      ansible.builtin.assert:
+        that:
+          - "'findtime = 15m' in sshd_section.split('\n')"
+          - "'findtime = 1h' in sshd_ddos_section.split('\n')"
+        fail_msg: 'Unexpected detection windows in sshd.local: {{ sshd_text }}'
+      vars:
+        sshd_section: "{{ sshd_text | regex_search('\\[sshd\\][^\\[]*') }}"
+        sshd_ddos_section: "{{ sshd_text | regex_search('\\[sshd-ddos\\][^\\[]*') }}"
+
     #
     # Configuration Content - recidive.local
     #
@@ -288,6 +298,31 @@
           - "'Currently banned' in sshd_status.stdout"
           - "'Total banned' in sshd_status.stdout"
         fail_msg: 'sshd jail status output unexpected'
+
+    # Seconds the running jails use: own window of sshd-ddos, global one of
+    # sshd and sogo-auth, own default of recidive
+    - name: Verify | Get detection window of the running jails
+      ansible.builtin.command: fail2ban-client get {{ item.jail }} findtime
+      loop:
+        - jail: sshd-ddos
+          seconds: '3600'
+        - jail: sshd
+          seconds: '900'
+        - jail: sogo-auth
+          seconds: '900'
+        - jail: recidive
+          seconds: '86400'
+      register: f2b_findtime
+      changed_when: false
+
+    - name: Verify | Assert detection window of the running jails
+      ansible.builtin.assert:
+        that:
+          - item.stdout | trim == item.item.seconds
+        fail_msg: '{{ item.item.jail }}: findtime {{ item.stdout }}, expected {{ item.item.seconds }}'
+      loop: '{{ f2b_findtime.results }}'
+      loop_control:
+        label: '{{ item.item.jail }}'
 
     #
     # SOGo

@@ -8,6 +8,7 @@ port = {{ fail2ban_apache_auth_port }}
 logpath = {{ fail2ban_apache_auth_logpath }}
 maxretry = {{ fail2ban_apache_auth_maxretry }}
 bantime = {{ fail2ban_apache_auth_bantime }}
+findtime = {{ fail2ban_apache_auth_findtime }}
 {% endif %}
 {% if fail2ban_apache_badbots_enabled %}
 
@@ -17,6 +18,7 @@ port = {{ fail2ban_apache_badbots_port }}
 logpath = {{ fail2ban_apache_badbots_logpath }}
 maxretry = {{ fail2ban_apache_badbots_maxretry }}
 bantime = {{ fail2ban_apache_badbots_bantime }}
+findtime = {{ fail2ban_apache_badbots_findtime }}
 {% endif %}
 {% if fail2ban_apache_noscript_enabled %}
 

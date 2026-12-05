@@ -149,6 +149,9 @@ fail2ban_sshd_maxretry: 5
 # SSH ban duration
 fail2ban_sshd_bantime: '1h'
 
+# SSH detection window
+fail2ban_sshd_findtime: '{{ fail2ban_findtime }}'
+
 # SSH filter mode (normal, ddos, aggressive)
 fail2ban_sshd_mode: 'normal'
 
@@ -163,6 +166,9 @@ fail2ban_sshd_ddos_maxretry: 6
 
 # SSH DDoS ban duration
 fail2ban_sshd_ddos_bantime: '1h'
+
+# SSH DDoS detection window
+fail2ban_sshd_ddos_findtime: '{{ fail2ban_findtime }}'
 
 #
 # Mail Server Jails
@@ -185,6 +191,9 @@ fail2ban_postfix_maxretry: 5
 # Postfix ban duration
 fail2ban_postfix_bantime: '1h'
 
+# Postfix detection window
+fail2ban_postfix_findtime: '{{ fail2ban_findtime }}'
+
 # Postfix filter mode (normal, more, aggressive)
 fail2ban_postfix_mode: 'aggressive'
 
@@ -205,6 +214,9 @@ fail2ban_postfix_sasl_maxretry: 3
 # Postfix SASL ban duration
 fail2ban_postfix_sasl_bantime: '1h'
 
+# Postfix SASL detection window
+fail2ban_postfix_sasl_findtime: '{{ fail2ban_findtime }}'
+
 # Postfix RBL
 
 # Enable Postfix RBL jail
@@ -222,6 +234,9 @@ fail2ban_postfix_rbl_maxretry: 1
 # Postfix RBL ban duration
 fail2ban_postfix_rbl_bantime: '1h'
 
+# Postfix RBL detection window
+fail2ban_postfix_rbl_findtime: '{{ fail2ban_findtime }}'
+
 # Dovecot
 
 # Enable Dovecot jail
@@ -238,6 +253,9 @@ fail2ban_dovecot_maxretry: 5
 
 # Dovecot ban duration
 fail2ban_dovecot_bantime: '1h'
+
+# Dovecot detection window
+fail2ban_dovecot_findtime: '{{ fail2ban_findtime }}'
 
 # SOGo
 
@@ -264,6 +282,9 @@ fail2ban_sogo_maxretry: 5
 # SOGo ban duration
 fail2ban_sogo_bantime: '1h'
 
+# SOGo detection window
+fail2ban_sogo_findtime: '{{ fail2ban_findtime }}'
+
 # Roundcube
 
 # Enable Roundcube jail
@@ -280,6 +301,9 @@ fail2ban_roundcube_maxretry: 5
 
 # Roundcube ban duration
 fail2ban_roundcube_bantime: '1h'
+
+# Roundcube detection window
+fail2ban_roundcube_findtime: '{{ fail2ban_findtime }}'
 
 #
 # Web Server Jails
@@ -302,6 +326,9 @@ fail2ban_nginx_http_auth_maxretry: 5
 # Nginx HTTP auth ban duration
 fail2ban_nginx_http_auth_bantime: '1h'
 
+# Nginx HTTP auth detection window
+fail2ban_nginx_http_auth_findtime: '{{ fail2ban_findtime }}'
+
 # Enable Nginx limit-req jail
 fail2ban_nginx_limit_req_enabled: false
 
@@ -317,6 +344,9 @@ fail2ban_nginx_limit_req_maxretry: 10
 # Nginx limit-req ban duration
 fail2ban_nginx_limit_req_bantime: '1h'
 
+# Nginx limit-req detection window
+fail2ban_nginx_limit_req_findtime: '{{ fail2ban_findtime }}'
+
 # Enable Nginx bot search jail
 fail2ban_nginx_botsearch_enabled: false
 
@@ -331,6 +361,9 @@ fail2ban_nginx_botsearch_maxretry: 2
 
 # Nginx bot search ban duration
 fail2ban_nginx_botsearch_bantime: '1d'
+
+# Nginx bot search detection window
+fail2ban_nginx_botsearch_findtime: '{{ fail2ban_findtime }}'
 
 # Enable Nginx forbidden jail
 fail2ban_nginx_forbidden_enabled: false
@@ -355,6 +388,9 @@ fail2ban_apache_auth_maxretry: 5
 # Apache auth ban duration
 fail2ban_apache_auth_bantime: '1h'
 
+# Apache auth detection window
+fail2ban_apache_auth_findtime: '{{ fail2ban_findtime }}'
+
 # Enable Apache bad bots jail
 fail2ban_apache_badbots_enabled: false
 
@@ -369,6 +405,9 @@ fail2ban_apache_badbots_maxretry: 2
 
 # Apache bad bots ban duration
 fail2ban_apache_badbots_bantime: '1d'
+
+# Apache bad bots detection window
+fail2ban_apache_badbots_findtime: '{{ fail2ban_findtime }}'
 
 # Enable Apache noscript jail
 fail2ban_apache_noscript_enabled: false
@@ -412,6 +451,9 @@ fail2ban_mysqld_maxretry: 5
 # MariaDB/MySQL ban duration
 fail2ban_mysqld_bantime: '1h'
 
+# MariaDB/MySQL detection window
+fail2ban_mysqld_findtime: '{{ fail2ban_findtime }}'
+
 # PostgreSQL
 
 # Enable PostgreSQL jail
@@ -428,6 +470,9 @@ fail2ban_postgresql_maxretry: 5
 
 # PostgreSQL ban duration
 fail2ban_postgresql_bantime: '1h'
+
+# PostgreSQL detection window
+fail2ban_postgresql_findtime: '{{ fail2ban_findtime }}'
 
 #
 # Monitoring Jails
@@ -449,6 +494,9 @@ fail2ban_grafana_maxretry: 5
 
 # Grafana ban duration
 fail2ban_grafana_bantime: '1h'
+
+# Grafana detection window
+fail2ban_grafana_findtime: '{{ fail2ban_findtime }}'
 
 #
 # Recidive (Repeat Offenders)
