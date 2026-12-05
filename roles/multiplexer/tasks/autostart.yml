@@ -1,0 +1,741 @@
+---
+# tmux servers started by systemd, per user from multiplexer_users.
+#
+# The role owns the units named tmux-autostart@ (template units carrying
+# __multiplexer_tmux_unit_marker), their instances, the enablement links
+# that point at its template units and the drop-ins ansible.conf of these
+# instances. Nothing else is stopped, disabled or removed, so units a user
+# or admin wrote by hand (tmux@.service) stay as they are.
+#
+# Order: servers that go away stop first, so a user moving between 'system'
+# and 'user' never has two servers on the same socket; the template units
+# are removed last, once no instance uses them. A running server is never
+# restarted: that would end its sessions. Changed settings apply at its
+# next start.
+
+- name: Autostart | Set tmux autostart facts
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_system_users: >-
+      {{ __multiplexer_tmux_autostart_users
+         | selectattr('scope', 'equalto', 'system') | list }}
+    __multiplexer_tmux_user_users: >-
+      {{ __multiplexer_tmux_autostart_users
+         | selectattr('scope', 'equalto', 'user') | list }}
+    __multiplexer_tmux_listed_users: >-
+      {{ __multiplexer_tmux_autostart_users | selectattr('exists') | list }}
+    __multiplexer_tmux_system_template: >-
+      {{ __multiplexer_tmux_system_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.service
+    # Unit types in the user's systemd instance; the socket needs a tmux
+    # built with systemd socket activation
+    __multiplexer_tmux_user_unit_types: >-
+      {{ (['socket'] if __multiplexer_tmux_socket_activation | bool else [])
+         + ['service'] }}
+    # Enablement links below the user's unit directory, as
+    # 'systemctl --user enable' creates them ('%s': instance name)
+    __multiplexer_tmux_user_links: >-
+      {{ ([{'unit': 'socket',
+            'path': 'sockets.target.wants/' ~ __multiplexer_tmux_unit_name ~ '@%s.socket'}]
+          if __multiplexer_tmux_socket_activation | bool else [])
+         + [{'unit': 'service',
+             'path': 'default.target.wants/' ~ __multiplexer_tmux_unit_name ~ '@%s.service'}] }}
+    __multiplexer_tmux_user_dropin: '{{ __multiplexer_tmux_unit_name }}@%s.service.d/ansible.conf'
+    # Results of earlier runs of the role in the same play
+    __multiplexer_tmux_templates: {}
+    __multiplexer_tmux_user_stale_units: {}
+
+- name: Autostart | Set tmux user template unit paths
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_user_templates: >-
+      {{ __multiplexer_tmux_user_unit_types
+         | map('regex_replace', '^', __multiplexer_tmux_user_unit_dir ~ '/'
+               ~ __multiplexer_tmux_unit_name ~ '@.') | list }}
+
+#
+# Template Units
+#
+# A file at one of the role's paths without the marker is not the role's:
+# it is never replaced or removed.
+#
+
+- name: Autostart | Check tmux template units
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  register: __multiplexer_tmux_template_stat
+  loop:
+    - '{{ __multiplexer_tmux_system_template }}'
+    - '{{ __multiplexer_tmux_user_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.socket'
+    - '{{ __multiplexer_tmux_user_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.service'
+
+- name: Autostart | Read tmux template units
+  ansible.builtin.slurp:
+    src: '{{ item.item }}'
+  register: __multiplexer_tmux_template_content
+  loop: '{{ __multiplexer_tmux_template_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
+
+# path -> true (the role's), false (someone else's); missing paths absent
+- name: Autostart | Set tmux template unit ownership
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_templates: >-
+      {{ __multiplexer_tmux_templates | combine({
+           item.item.item: __multiplexer_tmux_unit_marker
+                           in (item.content | b64decode).splitlines()}) }}
+  loop: '{{ __multiplexer_tmux_template_content.results }}'
+  loop_control:
+    label: '{{ item.item.item }}'
+  when: item is not skipped
+
+- name: Autostart | Assert tmux template unit paths are free
+  ansible.builtin.assert:
+    that:
+      - __multiplexer_tmux_templates[item] | default(true)
+    fail_msg: >-
+      {{ item }} exists but was not written by marcstraube.common.multiplexer;
+      rename or remove it, the role does not replace it
+    quiet: true
+  loop: >-
+    {{ ([__multiplexer_tmux_system_template]
+        if __multiplexer_tmux_system_users | length > 0 else [])
+       + (__multiplexer_tmux_user_templates
+          if __multiplexer_tmux_user_users | length > 0 else []) }}
+
+#
+# Stop: System Scope
+#
+# Instances and drop-ins are found by their name, so a user removed from
+# the list or with a changed session name is covered as well.
+#
+
+- name: Autostart | Find system tmux instances and drop-ins
+  ansible.builtin.find:
+    paths: '{{ __multiplexer_tmux_system_unit_dir }}'
+    patterns:
+      - '{{ __multiplexer_tmux_unit_name }}@*.service'
+      - ansible.conf
+    file_type: any
+    recurse: true
+    depth: 2
+  register: __multiplexer_tmux_system_found
+  when: __multiplexer_tmux_templates[__multiplexer_tmux_system_template] | default(false)
+
+- name: Autostart | Check targets of system tmux instance links
+  ansible.builtin.stat:
+    path: '{{ item.path }}'
+    follow: false
+    get_checksum: false
+  register: __multiplexer_tmux_system_links
+  loop: "{{ __multiplexer_tmux_system_found.files | default([]) | selectattr('islnk') }}"
+  loop_control:
+    label: '{{ item.path }}'
+
+- name: Autostart | List running system tmux instances  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - list-units
+      - --all
+      - --plain
+      - --no-legend
+      - '{{ __multiplexer_tmux_unit_name }}@*.service'
+  register: __multiplexer_tmux_system_running
+  changed_when: false
+  check_mode: false
+  when: __multiplexer_tmux_templates[__multiplexer_tmux_system_template] | default(false)
+
+- name: Autostart | Set system tmux instances to stop
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_system_stale: >-
+      {{ ((__multiplexer_tmux_system_links.results
+           | selectattr('stat', 'defined')
+           | selectattr('stat.lnk_target', 'defined')
+           | selectattr('stat.lnk_target', 'equalto', __multiplexer_tmux_system_template)
+           | map(attribute='item.path') | map('basename') | list)
+          + (__multiplexer_tmux_system_running.stdout_lines | default([])
+             | map('split') | map('first') | list))
+         | select('match', '^' ~ __multiplexer_tmux_unit_name ~ '@.+\.service$')
+         | map('regex_replace', '^' ~ __multiplexer_tmux_unit_name ~ '@', '')
+         | map('regex_replace', '\.service$', '')
+         | unique
+         | reject('in', __multiplexer_tmux_system_users | map(attribute='username') | list)
+         | list }}
+
+- name: Autostart | Stop system tmux servers without system autostart
+  ansible.builtin.systemd_service:
+    name: '{{ __multiplexer_tmux_unit_name }}@{{ item }}.service'
+    enabled: false
+    state: stopped
+  loop: '{{ __multiplexer_tmux_system_stale }}'
+
+# The drop-in of a system server carries the configuration file and a
+# session name other than the user name
+- name: Autostart | Read system tmux drop-ins
+  ansible.builtin.slurp:
+    src: '{{ item.path }}'
+  register: __multiplexer_tmux_system_dropins
+  loop: >-
+    {{ __multiplexer_tmux_system_found.files | default([])
+       | selectattr('isreg')
+       | selectattr('path', 'match', '^' ~ (__multiplexer_tmux_system_unit_dir | regex_escape)
+                    ~ '/' ~ __multiplexer_tmux_unit_name ~ '@[^/]+\.service\.d/ansible\.conf$')
+       | list }}
+  loop_control:
+    label: '{{ item.path }}'
+
+- name: Autostart | Remove system tmux drop-ins no longer needed
+  ansible.builtin.file:
+    path: '{{ item.item.path }}'
+    state: absent
+  loop: '{{ __multiplexer_tmux_system_dropins.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when:
+    - __multiplexer_tmux_unit_marker in (item.content | b64decode).splitlines()
+    - item.item.path not in __multiplexer_tmux_system_dropins_wanted
+  vars:
+    __multiplexer_tmux_system_dropins_wanted: >-
+      {{ __multiplexer_tmux_system_users | selectattr('system_dropin')
+         | map(attribute='username')
+         | map('ansible.builtin.regex_replace', '^', __multiplexer_tmux_system_unit_dir ~ '/'
+               ~ __multiplexer_tmux_unit_name ~ '@')
+         | map('ansible.builtin.regex_replace', '$', '.service.d/ansible.conf')
+         | list }}
+
+#
+# Stop: User Scope
+#
+# The role's links in a listed user's unit directory are found by their
+# target, the role's template units; their instances stop when the user's
+# systemd instance runs.
+#
+
+- name: Autostart | Check user unit directories
+  ansible.builtin.stat:
+    path: '{{ item.home }}/{{ __multiplexer_tmux_user_home_unit_dir }}'
+  register: __multiplexer_tmux_user_dir_stat
+  loop: '{{ __multiplexer_tmux_listed_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Autostart | Find tmux unit links and drop-ins of listed users
+  ansible.builtin.find:
+    paths: '{{ item.stat.path }}'
+    patterns:
+      - '{{ __multiplexer_tmux_unit_name }}@*.socket'
+      - '{{ __multiplexer_tmux_unit_name }}@*.service'
+      - ansible.conf
+    file_type: any
+    recurse: true
+    depth: 2
+  register: __multiplexer_tmux_user_found
+  loop: '{{ __multiplexer_tmux_user_dir_stat.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: item.stat.isdir | default(false)
+
+# Paths the role wants per listed user: its links and drop-in with 'user'
+- name: Autostart | Set wanted tmux unit links and drop-ins
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_user_wanted: >-
+      {{ (__multiplexer_tmux_user_wanted if ansible_loop.index0 > 0 else {}) | combine({
+           item.username: (((__multiplexer_tmux_user_links | map(attribute='path')
+                             | map('format', item.user_instance) | list)
+                            + ([__multiplexer_tmux_user_dropin | format(item.user_instance)]
+                               if item.config_file | length > 0 else []))
+                           | map('regex_replace', '^', item.home ~ '/'
+                                 ~ __multiplexer_tmux_user_home_unit_dir ~ '/') | list)
+                          if item.scope == 'user' else []}) }}
+  loop: '{{ __multiplexer_tmux_listed_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+    extended: true
+
+- name: Autostart | Check targets of tmux unit links of listed users
+  ansible.builtin.stat:
+    path: '{{ item.1.path }}'
+    follow: false
+    get_checksum: false
+  register: __multiplexer_tmux_user_link_stats
+  loop: >-
+    {{ __multiplexer_tmux_user_found.results | selectattr('files', 'defined')
+       | subelements('files') | selectattr('1.islnk') | list }}
+  loop_control:
+    label: '{{ item.1.path }}'
+
+# Read as the user: a link swapped in after the find never exposes a file
+# only root may read; no_log keeps the content out of the output
+- name: Autostart | Read tmux drop-ins of listed users
+  ansible.builtin.slurp:
+    src: '{{ item.1.path }}'
+  become: true
+  become_user: '{{ item.0.item.item.username }}'
+  no_log: true
+  register: __multiplexer_tmux_user_dropin_content
+  loop: >-
+    {{ __multiplexer_tmux_user_found.results | selectattr('files', 'defined')
+       | subelements('files') | selectattr('1.isreg')
+       | selectattr('1.path', 'search', '/' ~ __multiplexer_tmux_unit_name
+                    ~ '@[^/]+\.service\.d/ansible\.conf$') | list }}
+  loop_control:
+    label: '{{ item.1.path }}'
+
+# Removed as the user: a link placed by the user never redirects the change
+# into a path the user cannot write
+- name: Autostart | Remove tmux drop-ins of users no longer needed
+  ansible.builtin.file:
+    path: '{{ item.item.1.path }}'
+    state: absent
+  become: true
+  become_user: '{{ item.item.0.item.item.username }}'
+  loop: '{{ __multiplexer_tmux_user_dropin_content.results }}'
+  loop_control:
+    label: '{{ item.item.1.path }}'
+  when:
+    - __multiplexer_tmux_unit_marker in (item.content | b64decode).splitlines()
+    - item.item.1.path not in __multiplexer_tmux_user_wanted[item.item.0.item.item.username]
+
+- name: Autostart | Remove tmux unit links of users no longer needed
+  ansible.builtin.file:
+    path: '{{ item.item.1.path }}'
+    state: absent
+  become: true
+  become_user: '{{ item.item.0.item.item.username }}'
+  register: __multiplexer_tmux_user_links_removed
+  loop: '{{ __multiplexer_tmux_user_link_stats.results }}'
+  loop_control:
+    label: '{{ item.item.1.path }}'
+  when:
+    - item.stat.lnk_target | default('') in __multiplexer_tmux_user_templates
+    - item.item.1.path not in __multiplexer_tmux_user_wanted[item.item.0.item.item.username]
+
+# username -> units behind the removed links, stopped below when the user's
+# systemd instance runs
+- name: Autostart | Set tmux units of users to stop
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_user_stale_units: >-
+      {{ __multiplexer_tmux_user_stale_units | combine({
+           item.item.item.0.item.item.username:
+             (__multiplexer_tmux_user_stale_units[item.item.item.0.item.item.username] | default([])
+              + [item.item.item.1.path | basename]) | unique }) }}
+  loop: '{{ __multiplexer_tmux_user_links_removed.results }}'
+  loop_control:
+    label: '{{ item.item.item.1.path }}'
+  when: item is not skipped
+
+#
+# Start: User Scope
+#
+
+- name: Autostart | Ensure user unit directory
+  ansible.builtin.file:
+    path: '{{ __multiplexer_tmux_user_unit_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __multiplexer_tmux_user_users | length > 0
+
+- name: Autostart | Deploy user tmux template units
+  ansible.builtin.template:
+    src: 'tmux-user.{{ item }}.j2'
+    dest: '{{ __multiplexer_tmux_user_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ __multiplexer_tmux_user_unit_types }}'
+  when: __multiplexer_tmux_user_users | length > 0
+
+# Enabling writes the links 'systemctl --user enable' would write, as the
+# user; the user's systemd instance need not run for that
+- name: Autostart | Ensure user unit directories
+  ansible.builtin.file:
+    path: >-
+      {{ item.0.home }}/{{ __multiplexer_tmux_user_home_unit_dir }}/{{
+         item.1 | format(item.0.user_instance) | dirname }}
+    state: directory
+    owner: '{{ item.0.username }}'
+    group: '{{ item.0.gid }}'
+    mode: '0755'
+  become: true
+  become_user: '{{ item.0.username }}'
+  loop: >-
+    {{ (__multiplexer_tmux_user_users
+        | product(__multiplexer_tmux_user_links | map(attribute='path') | list) | list)
+       + (__multiplexer_tmux_user_users | rejectattr('config_file', 'equalto', '')
+          | product([__multiplexer_tmux_user_dropin]) | list) }}
+  loop_control:
+    label: '{{ item.0.username }}: {{ item.1 | format(item.0.user_instance) | dirname }}'
+
+# follow: false keeps owner changes on the link; a link has no mode.
+# force only in check mode, where the template unit may not exist yet
+- name: Autostart | Enable tmux units in the user's systemd instance  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    src: '{{ __multiplexer_tmux_user_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.{{ item.1.unit }}'
+    path: >-
+      {{ item.0.home }}/{{ __multiplexer_tmux_user_home_unit_dir }}/{{
+         item.1.path | format(item.0.user_instance) }}
+    state: link
+    owner: '{{ item.0.username }}'
+    group: '{{ item.0.gid }}'
+    follow: false
+    force: '{{ ansible_check_mode }}'
+  become: true
+  become_user: '{{ item.0.username }}'
+  loop: '{{ __multiplexer_tmux_user_users | product(__multiplexer_tmux_user_links) | list }}'
+  loop_control:
+    label: '{{ item.0.username }}: {{ item.1.path | format(item.0.user_instance) }}'
+
+- name: Autostart | Deploy user tmux drop-ins
+  ansible.builtin.template:
+    src: tmux-autostart.conf.j2
+    dest: >-
+      {{ item.home }}/{{ __multiplexer_tmux_user_home_unit_dir }}/{{
+         __multiplexer_tmux_user_dropin | format(item.user_instance) }}
+    owner: '{{ item.username }}'
+    group: '{{ item.gid }}'
+    mode: '0644'
+  vars:
+    __multiplexer_tmux_dropin:
+      config_file: '{{ item.config_file }}'
+  become: true
+  become_user: '{{ item.username }}'
+  loop: "{{ __multiplexer_tmux_user_users | rejectattr('config_file', 'equalto', '') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Autostart | Check linger status for users
+  ansible.builtin.stat:
+    path: '/var/lib/systemd/linger/{{ item.username }}'
+  register: __multiplexer_tmux_linger_status
+  loop: "{{ __multiplexer_tmux_user_users | selectattr('linger') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+# Lingering is never disabled: another role or the user may need it
+- name: Autostart | Enable linger for users
+  ansible.builtin.command:
+    argv:
+      - loginctl
+      - enable-linger
+      - '{{ item.item.username }}'
+  register: __multiplexer_tmux_linger_enabled
+  changed_when: true
+  loop: '{{ __multiplexer_tmux_linger_status.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: not item.stat.exists
+
+# Enabling linger queues the start of the user's systemd instance
+- name: Autostart | Wait for systemd instances started by linger  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - 'user@{{ item.item.item.uid }}.service'
+  register: __multiplexer_tmux_linger_manager
+  changed_when: false
+  failed_when: __multiplexer_tmux_linger_manager.stdout != 'active'
+  retries: 30
+  delay: 1
+  until: __multiplexer_tmux_linger_manager.stdout == 'active'
+  loop: '{{ __multiplexer_tmux_linger_enabled.results }}'
+  loop_control:
+    label: '{{ item.item.item.username }}'
+  when: item is not skipped
+
+#
+# Running User Instances
+#
+# A running instance (login or lingering) stops the units no longer wanted
+# and starts the wanted ones now; the others do so at their next start.
+#
+
+- name: Autostart | Check systemd instances of listed users  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - 'user@{{ item.uid }}.service'
+  register: __multiplexer_tmux_managers
+  changed_when: false
+  # is-active exits non-zero for every state but active
+  failed_when: false
+  check_mode: false
+  retries: 10
+  delay: 1
+  until: __multiplexer_tmux_managers.stdout != 'activating'
+  loop: >-
+    {{ __multiplexer_tmux_user_users
+       + (__multiplexer_tmux_listed_users
+          | selectattr('username', 'in', __multiplexer_tmux_user_stale_units.keys() | list)
+          | rejectattr('scope', 'equalto', 'user') | list) }}
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Autostart | Set users with a running systemd instance
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_running_users: >-
+      {{ __multiplexer_tmux_managers.results
+         | selectattr('stdout', 'defined')
+         | selectattr('stdout', 'equalto', 'active')
+         | map(attribute='item') | list }}
+
+- name: Autostart | Stop tmux units no longer wanted in running systemd instances  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemctl', '--user', '--machine=' ~ item.username ~ '@', 'stop']
+         + __multiplexer_tmux_user_stale_units[item.username] }}
+  changed_when: true
+  loop: >-
+    {{ __multiplexer_tmux_running_users
+       | selectattr('username', 'in', __multiplexer_tmux_user_stale_units.keys() | list)
+       | list }}
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Autostart | Check tmux units for changed unit files  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemctl', '--user', '--machine=' ~ item.username ~ '@', 'show',
+          '--property=NeedDaemonReload', '--value']
+         + (__multiplexer_tmux_user_unit_types
+            | map('regex_replace', '^', __multiplexer_tmux_unit_name ~ '@'
+                  ~ item.user_instance ~ '.') | list) }}
+  register: __multiplexer_tmux_on_reload
+  changed_when: false
+  check_mode: false
+  loop: "{{ __multiplexer_tmux_running_users | selectattr('scope', 'equalto', 'user') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Autostart | Reload systemd instances with changed tmux units  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - '--machine={{ item.item.username }}@'
+      - daemon-reload
+  changed_when: true
+  loop: '{{ __multiplexer_tmux_on_reload.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: "'yes' in item.stdout_lines | default([])"
+
+- name: Autostart | Check tmux units in running systemd instances  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemctl', '--user', '--machine=' ~ item.username ~ '@', 'is-active']
+         + (__multiplexer_tmux_user_unit_types
+            | map('regex_replace', '^', __multiplexer_tmux_unit_name ~ '@'
+                  ~ item.user_instance ~ '.') | list) }}
+  register: __multiplexer_tmux_on_units
+  changed_when: false
+  # 3: not active, 4: no such unit (not loaded yet, e.g. in check mode)
+  failed_when: __multiplexer_tmux_on_units.rc not in [0, 3, 4]
+  check_mode: false
+  loop: "{{ __multiplexer_tmux_running_users | selectattr('scope', 'equalto', 'user') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+# A tmux server the user started by hand on the same socket: starting the
+# units would fail or take the socket from it, so they wait for the next
+# start of the user's systemd instance. Probed only while the first unit
+# (socket, or service without socket activation) is not active, so the
+# probe never activates the role's own socket.
+- name: Autostart | Probe for a tmux server of the user on the socket
+  ansible.builtin.command:
+    argv:
+      - '{{ __multiplexer_tmux_bin }}'
+      - '-S'
+      - '/tmp/tmux-{{ item.item.uid }}/{{ item.item.user_instance }}'
+      - show-options
+      - '-gv'
+      - history-limit
+  become: true
+  become_user: '{{ item.item.username }}'
+  register: __multiplexer_tmux_user_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop: '{{ __multiplexer_tmux_on_units.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: (item.stdout_lines | default(['']) | first) != 'active'
+
+- name: Autostart | Warn about tmux servers started by hand
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: a tmux server of '{{ item.item.item.username }}' already runs on
+      /tmp/tmux-{{ item.item.item.uid }}/{{ item.item.item.user_instance }};
+      the tmux-autostart units are enabled but not started. They start at the
+      next start of the user's systemd instance, or once the user ends that
+      server (tmux -L {{ item.item.item.user_instance }} kill-server) and runs
+      the role again.
+  loop: "{{ __multiplexer_tmux_user_probe.results | rejectattr('skipped', 'defined') }}"
+  loop_control:
+    label: '{{ item.item.item.username }}'
+  when: item.rc == 0
+
+- name: Autostart | Start tmux units in running systemd instances  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv: >-
+      {{ ['systemctl', '--user', '--machine=' ~ item.0.item.username ~ '@', 'start']
+         + (__multiplexer_tmux_user_unit_types
+            | map('regex_replace', '^', __multiplexer_tmux_unit_name ~ '@'
+                  ~ item.0.item.user_instance ~ '.') | list) }}
+  changed_when: true
+  loop: '{{ __multiplexer_tmux_on_units.results | zip(__multiplexer_tmux_user_probe.results) | list }}'
+  loop_control:
+    label: '{{ item.0.item.username }}'
+  when:
+    - item.0.stdout_lines | default([]) | reject('equalto', 'active') | list | length > 0
+    - item.1.rc | default(1) != 0
+
+#
+# Start: System Scope
+#
+
+- name: Autostart | Deploy system tmux template unit
+  ansible.builtin.template:
+    src: tmux-system.service.j2
+    dest: '{{ __multiplexer_tmux_system_template }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: __multiplexer_tmux_system_users | length > 0
+
+- name: Autostart | Ensure system tmux drop-in directories
+  ansible.builtin.file:
+    path: '{{ __multiplexer_tmux_system_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@{{ item.username }}.service.d'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: '{{ __multiplexer_tmux_system_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+  when: item.system_dropin
+
+- name: Autostart | Deploy system tmux drop-ins
+  ansible.builtin.template:
+    src: tmux-autostart.conf.j2
+    dest: >-
+      {{ __multiplexer_tmux_system_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@{{
+         item.username }}.service.d/ansible.conf
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    __multiplexer_tmux_dropin:
+      config_file: '{{ item.config_file }}'
+      session: "{{ item.system_session if item.system_session != item.username else '' }}"
+  loop: '{{ __multiplexer_tmux_system_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+  when: item.system_dropin
+
+# In check mode before the first rollout the template unit was not written,
+# so systemd would not find the instance
+- name: Autostart | Check system tmux template unit before starting
+  ansible.builtin.stat:
+    path: '{{ __multiplexer_tmux_system_template }}'
+    get_checksum: false
+  register: __multiplexer_tmux_system_template_written
+  when: __multiplexer_tmux_system_users | length > 0
+
+- name: Autostart | Check system tmux servers  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - '{{ __multiplexer_tmux_unit_name }}@{{ item.username }}.service'
+  register: __multiplexer_tmux_system_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop: '{{ __multiplexer_tmux_system_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+# A tmux server the user started by hand on the default socket: the unit
+# would create its session in that server and stop it again right away
+- name: Autostart | Probe for a tmux server of the user on the default socket
+  ansible.builtin.command:
+    argv:
+      - '{{ __multiplexer_tmux_bin }}'
+      - '-S'
+      - '/tmp/tmux-{{ item.item.uid }}/default'
+      - show-options
+      - '-gv'
+      - history-limit
+  become: true
+  become_user: '{{ item.item.username }}'
+  register: __multiplexer_tmux_system_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop: '{{ __multiplexer_tmux_system_active.results }}'
+  loop_control:
+    label: '{{ item.item.username }}'
+  when: item.stdout != 'active'
+
+- name: Autostart | Warn about tmux servers started by hand on the default socket
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: a tmux server of '{{ item.item.item.username }}' already runs on
+      /tmp/tmux-{{ item.item.item.uid }}/default; {{ __multiplexer_tmux_unit_name
+      }}@{{ item.item.item.username }}.service is enabled but not started. It
+      starts at the next boot, or once the user ends that server
+      (tmux kill-server) and runs the role again.
+  loop: "{{ __multiplexer_tmux_system_probe.results | rejectattr('skipped', 'defined') }}"
+  loop_control:
+    label: '{{ item.item.item.username }}'
+  when: item.rc == 0
+
+- name: Autostart | Start system tmux servers
+  ansible.builtin.systemd_service:
+    name: '{{ __multiplexer_tmux_unit_name }}@{{ item.0.username }}.service'
+    enabled: true
+    state: "{{ 'started' if item.1.rc | default(1) != 0 else omit }}"
+    daemon_reload: true
+  loop: '{{ __multiplexer_tmux_system_users | zip(__multiplexer_tmux_system_probe.results) | list }}'
+  loop_control:
+    label: '{{ item.0.username }}'
+  when: __multiplexer_tmux_system_template_written.stat.exists | default(false)
+
+#
+# Remove Template Units
+#
+# Every instance of a system template unit was disabled above. Links of
+# users not listed may still point at a user template unit (README).
+#
+
+- name: Autostart | Remove system tmux template unit without system autostart
+  ansible.builtin.file:
+    path: '{{ __multiplexer_tmux_system_template }}'
+    state: absent
+  when:
+    - __multiplexer_tmux_system_users | length == 0
+    - __multiplexer_tmux_templates[__multiplexer_tmux_system_template] | default(false)
+
+- name: Autostart | Reload systemd after removing the system tmux template unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - __multiplexer_tmux_system_users | length == 0
+    - __multiplexer_tmux_templates[__multiplexer_tmux_system_template] | default(false)
+
+- name: Autostart | Remove user tmux template units without user autostart
+  ansible.builtin.file:
+    path: '{{ __multiplexer_tmux_user_unit_dir }}/{{ __multiplexer_tmux_unit_name }}@.{{ item }}'
+    state: absent
+  loop:
+    - socket
+    - service
+  when:
+    - __multiplexer_tmux_user_users | length == 0
+    - >-
+      __multiplexer_tmux_templates[__multiplexer_tmux_user_unit_dir ~ '/'
+      ~ __multiplexer_tmux_unit_name ~ '@.' ~ item] | default(false)

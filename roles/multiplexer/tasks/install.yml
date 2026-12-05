@@ -11,6 +11,23 @@
   delay: 5
   when: multiplexer_tmux_enabled | bool
 
+# A tmux server in the user's systemd instance needs pam_systemd, which
+# starts user@.service
+- name: Install | Packages for the users' systemd instances
+  ansible.builtin.package:
+    name: '{{ __multiplexer_tmux_user_manager_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+  when:
+    - multiplexer_tmux_enabled | bool
+    - __multiplexer_tmux_user_manager_packages | length > 0
+    - >-
+      __multiplexer_tmux_autostart_users | default([])
+      | selectattr('scope', 'equalto', 'user') | list | length > 0
+  tags:
+    - multiplexer:autostart
+
 #
 # zellij
 #

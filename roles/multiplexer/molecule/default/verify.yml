@@ -3,6 +3,14 @@
   hosts: all
   gather_facts: true
 
+  vars:
+    # Messages of a failed role run: the task's and those of failed loop items
+    __verify_failed_msgs: >-
+      {{ ([ansible_failed_result.msg | default('')]
+          + (ansible_failed_result.results | default([])
+             | selectattr('failed', 'defined') | selectattr('failed')
+             | map(attribute='msg') | list)) | join(' | ') }}
+
   tasks:
     #
     # Package Verification
@@ -321,3 +329,774 @@
         that:
           - not __verify_globaldisabled_zellij.stat.exists
       when: ansible_facts['os_family'] == 'Archlinux'
+
+    #
+    # tmux Autostart — System Scope
+    #
+
+    - name: Verify | Set tmux autostart test facts
+      ansible.builtin.set_fact:
+        # tmux 3.2a on EL 9 has no systemd socket activation: service only
+        __verify_socket_activation: >-
+          {{ not (ansible_facts['os_family'] == 'RedHat'
+                  and ansible_facts['distribution_major_version'] == '9') }}
+
+    - name: Verify | Read system tmux template unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/tmux-autostart@.service
+      register: __verify_tmux_system_unit
+
+    - name: Verify | Assert system tmux template unit
+      ansible.builtin.assert:
+        that:
+          - "'# Written by marcstraube.common.multiplexer (tmux autostart)' in __verify_tmux_system_unit_text"
+          - "'After=remote-fs.target nss-user-lookup.target' in __verify_tmux_system_unit_text"
+          - "'Wants=nss-user-lookup.target' in __verify_tmux_system_unit_text"
+          - "'User=%i' in __verify_tmux_system_unit_text"
+          - "'Type=forking' in __verify_tmux_system_unit_text"
+          - "'new-session -d -s ${TMUX_SESSION}' in __verify_tmux_system_unit_text"
+          - "'ExecStop=-/usr/bin/tmux kill-session -t =${TMUX_SESSION}' in __verify_tmux_system_unit_text"
+        fail_msg: 'Unexpected system tmux unit: {{ __verify_tmux_system_unit_text }}'
+      vars:
+        __verify_tmux_system_unit_text: '{{ __verify_tmux_system_unit.content | b64decode }}'
+
+    - name: Verify | Check system tmux servers
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - '--property=UnitFileState,ActiveState'
+          - '--value'
+          - 'tmux-autostart@{{ item }}.service'
+      register: __verify_tmux_system_state
+      changed_when: false
+      loop:
+        - tmuxsys
+        - tmuxplain
+
+    - name: Verify | Assert system tmux servers are enabled and active
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | reject('equalto', '') | list == ['active', 'enabled']
+        fail_msg: 'tmux-autostart@{{ item.item }}.service: {{ item.stdout_lines | to_json }}'
+      loop: '{{ __verify_tmux_system_state.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Check tmux sessions of the system servers
+      ansible.builtin.command:
+        argv: [tmux, has-session, '-t', '={{ item.session }}']
+      become: true
+      become_user: '{{ item.user }}'
+      changed_when: false
+      loop:
+        - user: tmuxsys
+          session: main
+        - user: tmuxplain
+          session: tmuxplain
+
+    - name: Verify | Check tmux configuration file of the system server
+      ansible.builtin.command:
+        argv: [tmux, show-options, '-gv', '@molecule-autostart']
+      become: true
+      become_user: tmuxsys
+      register: __verify_tmux_sys_option
+      changed_when: false
+
+    - name: Verify | Assert system server read its configuration file
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_sys_option.stdout == 'yes'
+        fail_msg: '@molecule-autostart: {{ __verify_tmux_sys_option.stdout }}'
+
+    - name: Verify | Read system tmux drop-in
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/tmux-autostart@tmuxsys.service.d/ansible.conf
+      register: __verify_tmux_sys_dropin
+
+    - name: Verify | Assert system tmux drop-in
+      ansible.builtin.assert:
+        that:
+          - >-
+            'Environment="TMUX_SERVER_ARGS=-f /home/tmuxsys/tmux-autostart.conf"'
+            in __verify_tmux_sys_dropin_lines
+          - "'Environment=TMUX_SESSION=main' in __verify_tmux_sys_dropin_lines"
+        fail_msg: 'Unexpected drop-in: {{ __verify_tmux_sys_dropin_lines | to_json }}'
+      vars:
+        __verify_tmux_sys_dropin_lines: '{{ (__verify_tmux_sys_dropin.content | b64decode).splitlines() }}'
+
+    - name: Verify | Check drop-in of the system server with defaults
+      ansible.builtin.stat:
+        path: /etc/systemd/system/tmux-autostart@tmuxplain.service.d/ansible.conf
+      register: __verify_tmux_plain_dropin
+
+    - name: Verify | Assert no drop-in for the system server with defaults
+      ansible.builtin.assert:
+        that:
+          - not __verify_tmux_plain_dropin.stat.exists
+
+    #
+    # tmux Autostart — User Scope
+    #
+
+    - name: Verify | Check user tmux template units
+      ansible.builtin.stat:
+        path: '/etc/systemd/user/tmux-autostart@.{{ item }}'
+      register: __verify_tmux_user_units
+      loop:
+        - socket
+        - service
+
+    - name: Verify | Assert user tmux template units
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_user_units.results[0].stat.exists == __verify_socket_activation
+          - __verify_tmux_user_units.results[1].stat.exists
+          - __verify_tmux_user_units.results[1].stat.mode == '0644'
+
+    - name: Verify | Check enablement links in the users' unit directories
+      ansible.builtin.stat:
+        path: '/home/{{ item.0 }}/.config/systemd/user/{{ item.1 | format(item.2) }}'
+        follow: false
+      register: __verify_tmux_user_links
+      loop:
+        - [tmuxusr, 'default.target.wants/tmux-autostart@%s.service', default]
+        - [tmuxusr, 'sockets.target.wants/tmux-autostart@%s.socket', default]
+        - [tmuxusr2, 'default.target.wants/tmux-autostart@%s.service', work]
+        - [tmuxusr2, 'sockets.target.wants/tmux-autostart@%s.socket', work]
+
+    - name: Verify | Assert enablement links
+      ansible.builtin.assert:
+        that:
+          - >-
+            item.stat.exists
+            == (__verify_socket_activation or not item.item.1.endswith('.socket'))
+          - not item.stat.exists or item.stat.islnk
+          - not item.stat.exists or item.stat.pw_name == item.item.0
+          - >-
+            not item.stat.exists
+            or item.stat.lnk_target == '/etc/systemd/user/tmux-autostart@.' ~ (item.item.1 | splitext | last)[1:]
+        fail_msg: '{{ item.item | to_json }}: {{ item.stat | to_json }}'
+      loop: '{{ __verify_tmux_user_links.results }}'
+      loop_control:
+        label: '{{ item.item.1 | format(item.item.2) }}'
+
+    - name: Verify | Check linger of the user tmux servers
+      ansible.builtin.stat:
+        path: '/var/lib/systemd/linger/{{ item }}'
+      register: __verify_tmux_linger
+      loop:
+        - tmuxusr
+        - tmuxusr2
+
+    - name: Verify | Assert lingering only where requested
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_linger.results[0].stat.exists
+          - not __verify_tmux_linger.results[1].stat.exists
+
+    - name: Verify | Read user tmux drop-in
+      ansible.builtin.slurp:
+        src: /home/tmuxusr/.config/systemd/user/tmux-autostart@default.service.d/ansible.conf
+      register: __verify_tmux_usr_dropin
+
+    - name: Verify | Assert user tmux drop-in
+      ansible.builtin.assert:
+        that:
+          - >-
+            'Environment="TMUX_SERVER_ARGS=-f /home/tmuxusr/tmux-autostart.conf"'
+            in __verify_tmux_usr_dropin_lines
+          - __verify_tmux_usr_dropin_lines | select('match', 'Environment=TMUX_SESSION') | list | length == 0
+        fail_msg: 'Unexpected drop-in: {{ __verify_tmux_usr_dropin_lines | to_json }}'
+      vars:
+        __verify_tmux_usr_dropin_lines: '{{ (__verify_tmux_usr_dropin.content | b64decode).splitlines() }}'
+
+    - name: Verify | Check drop-in of the user server without configuration file
+      ansible.builtin.stat:
+        path: /home/tmuxusr2/.config/systemd/user/tmux-autostart@work.service.d/ansible.conf
+      register: __verify_tmux_usr2_dropin
+
+    - name: Verify | Assert no drop-in without configuration file
+      ansible.builtin.assert:
+        that:
+          - not __verify_tmux_usr2_dropin.stat.exists
+
+    - name: Verify | Check tmux units in the lingering user's systemd instance
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=tmuxusr@', 'show',
+              '--property=UnitFileState,ActiveState', '--value']
+             + (['tmux-autostart@default.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@default.service'] }}
+      register: __verify_tmux_usr_state
+      changed_when: false
+
+    - name: Verify | Assert tmux units are enabled and active in the user's instance
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_tmux_usr_state.stdout_lines | reject('equalto', '') | list
+            == ['active', 'enabled'] * (2 if __verify_socket_activation else 1)
+        fail_msg: '{{ __verify_tmux_usr_state.stdout_lines | to_json }}'
+
+    - name: Verify | Check the session from the user server's configuration file
+      ansible.builtin.command:
+        argv: [tmux, '-L', default, has-session, '-t', '=alt']
+      become: true
+      become_user: tmuxusr
+      changed_when: false
+
+    - name: Verify | Check slice of the user tmux server
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - --user
+          - '--machine=tmuxusr@'
+          - show
+          - '--property=Slice'
+          - '--value'
+          - tmux-autostart@default.service
+      register: __verify_tmux_usr_slice
+      changed_when: false
+
+    - name: Verify | Assert user tmux server runs in its own slice
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_usr_slice.stdout == 'app-tmux.slice'
+
+    - name: Verify | Check tmux units of the instance that ran before the role
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=tmuxusr3@', 'is-active']
+             + (['tmux-autostart@proj.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@proj.service'] }}
+      register: __verify_tmux_usr3_state
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert the role started the units in the running instance
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_usr3_state.stdout_lines | unique | list == ['active']
+        fail_msg: '{{ __verify_tmux_usr3_state.stdout_lines | to_json }}'
+
+    # tmuxusr2 has no running instance during the role run: its units come
+    # up through the links once the instance starts
+    - name: Verify | Look up tmuxusr2
+      ansible.builtin.getent:
+        database: passwd
+        key: tmuxusr2
+
+    - name: Verify | Start the systemd instance of tmuxusr2  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - start
+          - "user@{{ ansible_facts['getent_passwd']['tmuxusr2'][1] }}.service"
+      changed_when: true
+
+    - name: Verify | Check tmux units of tmuxusr2 after its instance started
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=tmuxusr2@', 'is-active']
+             + (['tmux-autostart@work.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@work.service'] }}
+      register: __verify_tmux_usr2_state
+      changed_when: false
+      failed_when: false
+      retries: 15
+      delay: 1
+      until: __verify_tmux_usr2_state.stdout_lines | unique | list == ['active']
+
+    - name: Verify | Assert the units of tmuxusr2 came up with its instance
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_usr2_state.stdout_lines | unique | list == ['active']
+        fail_msg: '{{ __verify_tmux_usr2_state.stdout_lines | to_json }}'
+
+    # No configuration file, so no session: a global option needs no target
+    - name: Verify | Check the tmux server of tmuxusr2 answers
+      ansible.builtin.command:
+        argv: [tmux, '-L', work, show-options, '-gv', history-limit]
+      become: true
+      become_user: tmuxusr2
+      changed_when: false
+
+    #
+    # tmux Autostart — Servers Started by Hand
+    #
+    # The role left the servers from prepare alone: same server, session
+    # still there, units enabled but not started.
+    #
+
+    - name: Verify | Check the hand-started tmux sessions
+      ansible.builtin.command:
+        argv: [tmux, has-session, '-t', '=mine']
+      become: true
+      become_user: '{{ item }}'
+      changed_when: false
+      loop:
+        - tmuxhand
+        - tmuxhand2
+
+    - name: Verify | Check the system unit next to a hand-started server
+      ansible.builtin.command:
+        argv: [systemctl, show, '--property=UnitFileState,ActiveState', '--value', tmux-autostart@tmuxhand.service]
+      register: __verify_tmux_hand_sys
+      changed_when: false
+
+    - name: Verify | Check the user units next to a hand-started server
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=tmuxhand2@', 'is-active']
+             + (['tmux-autostart@default.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@default.service'] }}
+      register: __verify_tmux_hand_usr
+      changed_when: false
+      failed_when: __verify_tmux_hand_usr.rc not in [0, 3, 4]
+
+    - name: Verify | Assert units next to hand-started servers are enabled, not started
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_hand_sys.stdout_lines | reject('equalto', '') | list == ['inactive', 'enabled']
+          - __verify_tmux_hand_usr.stdout_lines | reject('equalto', '') | unique | list == ['inactive']
+        fail_msg: >-
+          {{ __verify_tmux_hand_sys.stdout_lines | to_json }}
+          {{ __verify_tmux_hand_usr.stdout_lines | to_json }}
+
+    #
+    # tmux Autostart — Switching Off
+    #
+    # tmuxsys and tmuxusr switch off; tmuxusr3 switches off and drops its
+    # tmux_session at the same time; the others keep the template units.
+    #
+
+    - name: Verify | Run role with tmux autostart switched off for two users  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        multiplexer_zellij_enabled: false
+        multiplexer_user_config_mode: 'disabled'
+        multiplexer_users:
+          - username: 'tmuxsys'
+            tmux_autostart: ''
+            tmux_session: 'main'
+            tmux_config_file: '/home/tmuxsys/tmux-autostart.conf'
+          - username: 'tmuxplain'
+            tmux_autostart: 'system'
+          - username: 'tmuxusr'
+            linger: true
+            tmux_config_file: '/home/tmuxusr/tmux-autostart.conf'
+          - username: 'tmuxusr2'
+            tmux_autostart: 'user'
+            tmux_session: 'work'
+          - username: 'tmuxusr3'
+          - username: 'tmuxown'
+
+    - name: Verify | Check system tmux servers after switching off
+      ansible.builtin.command:
+        argv: [systemctl, show, '--property=UnitFileState,ActiveState', '--value', 'tmux-autostart@{{ item }}.service']
+      register: __verify_tmux_system_off
+      changed_when: false
+      loop:
+        - tmuxsys
+        - tmuxplain
+
+    - name: Verify | Assert only the switched-off system server is disabled
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_system_off.results[0].stdout_lines | reject('equalto', '') | list == ['inactive', 'disabled']
+          - __verify_tmux_system_off.results[1].stdout_lines | reject('equalto', '') | list == ['active', 'enabled']
+        fail_msg: '{{ __verify_tmux_system_off.results | map(attribute="stdout_lines") | list | to_json }}'
+
+    - name: Verify | Check files of the switched-off users
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      register: __verify_tmux_off_files
+      loop:
+        - /etc/systemd/system/tmux-autostart@tmuxsys.service.d/ansible.conf
+        - /home/tmuxusr/.config/systemd/user/default.target.wants/tmux-autostart@default.service
+        - /home/tmuxusr/.config/systemd/user/sockets.target.wants/tmux-autostart@default.socket
+        - /home/tmuxusr/.config/systemd/user/tmux-autostart@default.service.d/ansible.conf
+        - /home/tmuxusr3/.config/systemd/user/default.target.wants/tmux-autostart@proj.service
+        - /home/tmuxusr3/.config/systemd/user/sockets.target.wants/tmux-autostart@proj.socket
+
+    - name: Verify | Assert drop-ins and links of the switched-off users are removed
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: '{{ item.item }} still exists'
+      loop: '{{ __verify_tmux_off_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Check tmux units of the switched-off users' instances
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=' ~ item.0 ~ '@', 'is-active']
+             + (['tmux-autostart@' ~ item.1 ~ '.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@' ~ item.1 ~ '.service'] }}
+      register: __verify_tmux_usr_off
+      changed_when: false
+      failed_when: __verify_tmux_usr_off.rc not in [0, 3, 4]
+      loop:
+        - [tmuxusr, default]
+        - [tmuxusr3, proj]
+
+    - name: Verify | Assert the switched-off users' units are stopped
+      ansible.builtin.assert:
+        that:
+          - item.stdout_lines | reject('equalto', '') | unique | list == ['inactive']
+        fail_msg: '{{ item.item | to_json }}: {{ item.stdout_lines | to_json }}'
+      loop: '{{ __verify_tmux_usr_off.results }}'
+      loop_control:
+        label: '{{ item.item | join(" ") }}'
+
+    - name: Verify | Check linger file after switching off
+      ansible.builtin.stat:
+        path: /var/lib/systemd/linger/tmuxusr
+      register: __verify_tmux_linger_kept
+
+    - name: Verify | Assert lingering is never disabled
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_linger_kept.stat.exists
+
+    - name: Verify | Check template units while still in use
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      register: __verify_tmux_templates_kept
+      loop:
+        - /etc/systemd/system/tmux-autostart@.service
+        - /etc/systemd/user/tmux-autostart@.service
+
+    - name: Verify | Assert template units stay while in use
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: '{{ item.item }} was removed'
+      loop: '{{ __verify_tmux_templates_kept.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    #
+    # tmux Autostart — No User Left
+    #
+
+    - name: Verify | Run role without tmux autostart users  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        multiplexer_zellij_enabled: false
+        multiplexer_user_config_mode: 'disabled'
+        multiplexer_users:
+          - username: 'tmuxplain'
+          - username: 'tmuxusr2'
+            tmux_session: 'work'
+          - username: 'tmuxown'
+
+    - name: Verify | Check template units and links without autostart users
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      register: __verify_tmux_templates_gone
+      loop:
+        - /etc/systemd/system/tmux-autostart@.service
+        - /etc/systemd/user/tmux-autostart@.service
+        - /etc/systemd/user/tmux-autostart@.socket
+        - /home/tmuxusr2/.config/systemd/user/default.target.wants/tmux-autostart@work.service
+        - /etc/systemd/system/multi-user.target.wants/tmux-autostart@tmuxplain.service
+
+    - name: Verify | Assert template units and links are removed
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: '{{ item.item }} still exists'
+      loop: '{{ __verify_tmux_templates_gone.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Check the last system tmux server
+      ansible.builtin.command:
+        argv: [systemctl, is-active, tmux-autostart@tmuxplain.service]
+      register: __verify_tmux_plain_off
+      changed_when: false
+      failed_when: __verify_tmux_plain_off.rc not in [0, 3, 4]
+
+    - name: Verify | Assert the last system tmux server is stopped
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_plain_off.stdout == 'inactive'
+
+    - name: Verify | Check tmux units of tmuxusr2 without autostart
+      ansible.builtin.command:
+        argv: >-
+          {{ ['systemctl', '--user', '--machine=tmuxusr2@', 'is-active']
+             + (['tmux-autostart@work.socket'] if __verify_socket_activation else [])
+             + ['tmux-autostart@work.service'] }}
+      register: __verify_tmux_usr2_off
+      changed_when: false
+      failed_when: __verify_tmux_usr2_off.rc not in [0, 3, 4]
+
+    - name: Verify | Assert the units of tmuxusr2 are stopped
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_usr2_off.stdout_lines | reject('equalto', '') | unique | list == ['inactive']
+        fail_msg: '{{ __verify_tmux_usr2_off.stdout_lines | to_json }}'
+
+    #
+    # tmux Autostart — Check Mode Before the First Rollout
+    #
+
+    - name: Verify | Run role in check mode with a system user before the first rollout  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        apply:
+          check_mode: true
+      vars:
+        multiplexer_zellij_enabled: false
+        multiplexer_user_config_mode: 'disabled'
+        multiplexer_users:
+          - username: 'tmuxplain'
+            tmux_autostart: 'system'
+
+    - name: Verify | Check the system template unit after the check mode run
+      ansible.builtin.stat:
+        path: /etc/systemd/system/tmux-autostart@.service
+      register: __verify_tmux_check_mode
+
+    - name: Verify | Assert the check mode run wrote nothing
+      ansible.builtin.assert:
+        that:
+          - not __verify_tmux_check_mode.stat.exists
+
+    #
+    # tmux Autostart — Invalid Settings
+    #
+    # Each run fails in the validation with the operator's message.
+    #
+
+    - name: Verify | Run role with an invalid tmux_autostart value
+      block:
+        - name: Verify | Include multiplexer role with an invalid tmux_autostart value  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'tmuxusr2'
+                tmux_autostart: 'session'
+
+        - name: Verify | Fail when an invalid tmux_autostart value passes
+          ansible.builtin.fail:
+            msg: 'The role accepted an invalid tmux_autostart value'
+
+      rescue:
+        - name: Verify | Assert the message for an invalid tmux_autostart value
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: 'tmux_autostart of ''tmuxusr2'' must be '''', ''system'' or ''user'', got ''session'''
+
+    - name: Verify | Run role with an invalid session name
+      block:
+        - name: Verify | Include multiplexer role with an invalid session name  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'tmuxusr2'
+                tmux_autostart: 'user'
+                tmux_session: 'my.session'
+
+        - name: Verify | Fail when an invalid session name passes
+          ansible.builtin.fail:
+            msg: 'The role accepted an invalid session name'
+
+      rescue:
+        - name: Verify | Assert the message for an invalid session name
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: 'tmux session name ''my.session'' of ''tmuxusr2'' may contain letters, digits'
+
+    - name: Verify | Run role with a relative configuration file
+      block:
+        - name: Verify | Include multiplexer role with a relative configuration file  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'tmuxusr2'
+                tmux_autostart: 'user'
+                tmux_config_file: 'tmux.conf'
+
+        - name: Verify | Fail when a relative configuration file passes
+          ansible.builtin.fail:
+            msg: 'The role accepted a relative configuration file'
+
+      rescue:
+        - name: Verify | Assert the message for a relative configuration file
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: 'tmux_config_file of ''tmuxusr2'' must be an absolute path'
+
+    - name: Verify | Run role with a configuration file path with a space
+      block:
+        - name: Verify | Include multiplexer role with a configuration file path with a space  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'tmuxusr2'
+                tmux_autostart: 'user'
+                tmux_config_file: '/home/tmuxusr2/my tmux.conf'
+
+        - name: Verify | Fail when a configuration file path with a space passes
+          ansible.builtin.fail:
+            msg: 'The role accepted a configuration file path with a space'
+
+      rescue:
+        - name: Verify | Assert the message for a configuration file path with a space
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: 'tmux_config_file of ''tmuxusr2'' must be an absolute path'
+
+    - name: Verify | Run role with a missing user account
+      block:
+        - name: Verify | Include multiplexer role with a missing user account  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'nosuchuser'
+                tmux_autostart: 'system'
+
+        - name: Verify | Fail when a missing user account passes
+          ansible.builtin.fail:
+            msg: 'The role accepted a missing user account'
+
+      rescue:
+        - name: Verify | Assert the message for a missing user account
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: 'tmux_autostart of ''nosuchuser'' needs an existing user account'
+
+    - name: Verify | Run role with a user listed twice
+      block:
+        - name: Verify | Include multiplexer role with a user listed twice  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            multiplexer_zellij_enabled: false
+            multiplexer_user_config_mode: 'disabled'
+            multiplexer_users:
+              - username: 'tmuxusr2'
+                tmux_autostart: 'user'
+              - username: 'tmuxusr2'
+                tmux_autostart: ''
+
+        - name: Verify | Fail when a user listed twice passes
+          ansible.builtin.fail:
+            msg: 'The role accepted a user listed twice'
+
+      rescue:
+        - name: Verify | Assert the message for a user listed twice
+          ansible.builtin.assert:
+            that:
+              - __verify_expected in __verify_failed_messages
+            fail_msg: 'Unexpected failure: {{ __verify_failed_messages }}'
+          vars:
+            __verify_failed_messages: '{{ __verify_failed_msgs }}'
+            __verify_expected: '''tmuxusr2'' is listed more than once'
+
+    - name: Verify | Check that invalid settings changed nothing
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      register: __verify_tmux_invalid_files
+      loop:
+        - /etc/systemd/user/tmux-autostart@.service
+        - /home/tmuxusr2/.config/systemd/user/default.target.wants/tmux-autostart@default.service
+
+    - name: Verify | Assert invalid settings created no units
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: '{{ item.item }} exists after a failed validation'
+      loop: '{{ __verify_tmux_invalid_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    #
+    # tmux Autostart — Units Not Written by the Role
+    #
+    # The hand-made tmux@ units from prepare and the link of tmuxown, listed
+    # in every role run without autostart, are untouched and still running.
+    #
+
+    - name: Verify | Read hand-made tmux units
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      register: __verify_tmux_handmade
+      loop:
+        - /etc/systemd/system/tmux@.service
+        - /etc/systemd/user/tmux@.service
+
+    - name: Verify | Assert hand-made tmux units are untouched
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode).startswith('# molecule-fixture: hand-made')
+        fail_msg: '{{ item.item }} was changed'
+      loop: '{{ __verify_tmux_handmade.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Check the user's own tmux link
+      ansible.builtin.stat:
+        path: /home/tmuxown/.config/systemd/user/default.target.wants/tmux@default.service
+        follow: false
+      register: __verify_tmux_own_link
+
+    - name: Verify | Check the user's own tmux server
+      ansible.builtin.command:
+        argv: [systemctl, --user, '--machine=tmuxown@', is-active, tmux@default.service]
+      register: __verify_tmux_own_state
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert the user's own tmux unit is untouched and running
+      ansible.builtin.assert:
+        that:
+          - __verify_tmux_own_link.stat.islnk | default(false)
+          - __verify_tmux_own_link.stat.lnk_target == '/etc/systemd/user/tmux@.service'
+          - __verify_tmux_own_state.stdout == 'active'
+        fail_msg: '{{ __verify_tmux_own_link.stat | to_json }} {{ __verify_tmux_own_state.stdout }}'

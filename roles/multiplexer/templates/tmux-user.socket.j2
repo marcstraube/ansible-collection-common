@@ -1,0 +1,17 @@
+{{ ansible_managed | comment }}
+{{ __multiplexer_tmux_unit_marker }}
+# Socket of the tmux server %i in the user's systemd instance, at the path
+# 'tmux -L %i' connects to
+
+[Unit]
+Description=tmux server socket %i
+Documentation=man:tmux(1)
+
+[Socket]
+ListenStream=/tmp/tmux-%U/%i
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

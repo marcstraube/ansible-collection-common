@@ -1,0 +1,24 @@
+{{ ansible_managed | comment }}
+{{ __multiplexer_tmux_unit_marker }}
+# tmux server of the user %i, started at boot
+
+[Unit]
+Description=tmux server of %i
+Documentation=man:tmux(1)
+# Accounts from LDAP/SSSD and home directories on network file systems
+After=remote-fs.target nss-user-lookup.target
+Wants=nss-user-lookup.target
+
+[Service]
+Type=forking
+User=%i
+WorkingDirectory=~
+Environment=TMUX_SESSION=%i
+Environment=TMUX_SERVER_ARGS=
+ExecStart={{ __multiplexer_tmux_bin }} $TMUX_SERVER_ARGS new-session -d -s ${TMUX_SESSION}
+# '-': after the last session closed, the server is gone and kill-session
+# finds nothing to stop
+ExecStop=-{{ __multiplexer_tmux_bin }} kill-session -t =${TMUX_SESSION}
+
+[Install]
+WantedBy=multi-user.target

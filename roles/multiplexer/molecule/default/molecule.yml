@@ -49,6 +49,49 @@ provisioner:
     converge: converge.yml
     verify: verify.yml
   inventory:
+    group_vars:
+      all:
+        # tmux autostart users, part of every converge play: a run without them
+        # would stop their servers and remove the template units. mode 'disabled'
+        # keeps the per-user config files out of these tests.
+        __converge_tmux_autostart_users:
+          # System service with a session name and a configuration file of its own
+          - username: 'tmuxsys'
+            mode: 'disabled'
+            tmux_autostart: 'system'
+            tmux_session: 'main'
+            tmux_config_file: '/home/tmuxsys/tmux-autostart.conf'
+          # System service with the defaults (session = user name, no drop-in)
+          - username: 'tmuxplain'
+            mode: 'disabled'
+            tmux_autostart: 'system'
+          # User instance, lingering, own configuration file
+          - username: 'tmuxusr'
+            mode: 'disabled'
+            tmux_autostart: 'user'
+            linger: true
+            tmux_config_file: '/home/tmuxusr/tmux-autostart.conf'
+          # User instance without lingering: enabled without a running instance
+          - username: 'tmuxusr2'
+            mode: 'disabled'
+            tmux_autostart: 'user'
+            tmux_session: 'work'
+          # User instance running before the role (linger from prepare)
+          - username: 'tmuxusr3'
+            mode: 'disabled'
+            tmux_autostart: 'user'
+            tmux_session: 'proj'
+          # Listed without autostart; its own tmux@ units (prepare) stay
+          - username: 'tmuxown'
+            mode: 'disabled'
+          # tmux servers started by hand before the role (prepare): they keep
+          # their sockets and sessions, the units are only enabled
+          - username: 'tmuxhand'
+            mode: 'disabled'
+            tmux_autostart: 'system'
+          - username: 'tmuxhand2'
+            mode: 'disabled'
+            tmux_autostart: 'user'
     host_vars:
       multiplexer-archlinux:
         ansible_python_interpreter: /usr/bin/python

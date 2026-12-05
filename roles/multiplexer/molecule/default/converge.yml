@@ -7,7 +7,8 @@
     multiplexer_enabled: true
     multiplexer_tmux_enabled: true
     multiplexer_zellij_enabled: "{{ ansible_facts['os_family'] == 'Archlinux' }}"
-    multiplexer_users:
+    multiplexer_users: '{{ __converge_users + __converge_tmux_autostart_users }}'
+    __converge_users:
       - username: 'testuser'
         mode: 'managed'
         config_merge: true
@@ -33,6 +34,29 @@
         state: present
         create_home: true
 
+    - name: Converge | Create tmux autostart users
+      ansible.builtin.user:
+        name: '{{ item.username }}'
+        state: present
+        create_home: true
+      loop: '{{ __converge_tmux_autostart_users }}'
+      loop_control:
+        label: '{{ item.username }}'
+
+    # The marker option shows that the server read this file (-f)
+    - name: Converge | Deploy tmux autostart configuration files
+      ansible.builtin.copy:
+        content: |
+          set -g @molecule-autostart yes
+          {{ 'new-session -d -s alt' if item == 'tmuxusr' else '' }}
+        dest: '/home/{{ item }}/tmux-autostart.conf'
+        owner: '{{ item }}'
+        group: '{{ item }}'
+        mode: '0644'
+      loop:
+        - tmuxsys
+        - tmuxusr
+
 
   tasks:
     - name: Converge | Include multiplexer role  # noqa: role-name[path]
@@ -49,7 +73,8 @@
     multiplexer_tmux_enabled: true
     multiplexer_zellij_enabled: false
     multiplexer_user_config_mode: 'initial'
-    multiplexer_users:
+    multiplexer_users: '{{ __converge_users + __converge_tmux_autostart_users }}'
+    __converge_users:
       - username: 'initialnewuser'
         tpm_enabled: false
         tmux_config:
@@ -103,7 +128,8 @@
     multiplexer_tmux_enabled: true
     multiplexer_zellij_enabled: "{{ ansible_facts['os_family'] == 'Archlinux' }}"
     multiplexer_user_config_mode: 'disabled'
-    multiplexer_users:
+    multiplexer_users: '{{ __converge_users + __converge_tmux_autostart_users }}'
+    __converge_users:
       - username: 'globaldisableduser'
         tpm_enabled: false
         tmux_config:

@@ -13,6 +13,14 @@
   tags:
     - always
 
+- name: Main | Import validate tasks
+  ansible.builtin.import_tasks: validate.yml
+  when:
+    - multiplexer_enabled | bool
+    - multiplexer_tmux_enabled | bool
+  tags:
+    - always
+
 - name: Main | Import install tasks
   ansible.builtin.import_tasks: install.yml
   when: multiplexer_enabled | bool
@@ -53,3 +61,12 @@
   tags:
     - multiplexer
     - multiplexer:users
+
+- name: Main | Import tmux autostart tasks
+  ansible.builtin.import_tasks: autostart.yml
+  when:
+    - multiplexer_enabled | bool
+    - multiplexer_tmux_enabled | bool
+  tags:
+    - multiplexer
+    - multiplexer:autostart
