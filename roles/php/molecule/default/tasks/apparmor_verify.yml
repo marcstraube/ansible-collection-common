@@ -1,0 +1,802 @@
+---
+# The AppArmor rules of php_fpm_apparmor_paths on the host of prepare.yml
+# (Arch, Debian): the rules of converge and the single reload, the compiled
+# profile, invalid paths, a profile that does not load (new rules, a
+# removal and a changed override, each with the reload repeated by the
+# next run), AppArmor inactive (compiled, also with a profile that does not
+# compile), a rules file written by hand, a disabled profile, one in
+# force-complain, a changed override without rules and a path that needs
+# quoting. The variants run tasks/apparmor.yml alone. Ends with the rules
+# of converge in place.
+- name: Verify | Read the AppArmor rules
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_raw
+
+- name: Verify | Stat the AppArmor rules, their directory and the pending reload
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - '{{ __verify_apparmor_rules }}'
+    - '{{ __verify_apparmor_rules | dirname }}'
+    - '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_stats
+
+- name: Verify | Read the calls of apparmor_parser
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_converge_log
+
+# One call for the override and the rules of converge; idempotence and
+# side_effect load nothing
+- name: Verify | Assert the AppArmor rules of converge
+  ansible.builtin.assert:
+    that:
+      - __verify_lines == __verify_apparmor_expected
+      # The line that marks the file as the role's own
+      - "'# marcstraube.common.php: php_fpm_apparmor_paths' in __verify_all_lines"
+      # The configured path and the resolved one above each pair of rules
+      - "'# /srv/molecule-php/app -> /srv/molecule-php/app' in __verify_all_lines"
+      - "'# /var/molecule-php/data/ -> /srv/molecule-php/data' in __verify_all_lines"
+      - __verify_apparmor_stats.results[:2] | map(attribute='stat.pw_name') | unique == ['root']
+      - __verify_apparmor_stats.results[:2] | map(attribute='stat.mode') == ['0644', '0755']
+      - not __verify_apparmor_stats.results[2].stat.exists
+      - (__verify_apparmor_converge_log.content | b64decode).splitlines() == [__verify_apparmor_reload]
+    fail_msg: '{{ __verify_all_lines | to_json }} {{ __verify_apparmor_converge_log.content | b64decode }}'
+  vars:
+    __verify_all_lines: '{{ (__verify_apparmor_raw.content | b64decode).splitlines() }}'
+    __verify_lines: "{{ __verify_all_lines | reject('match', '#') | select | list }}"
+
+# The rules are part of the profile and compile (the packaged parser, not
+# the recording wrapper)
+- name: Verify | Compile the php-fpm profile
+  ansible.builtin.command:
+    argv: [/usr/sbin/apparmor_parser, '--preprocess', /etc/apparmor.d/php-fpm]
+  register: __verify_apparmor_compiled
+  changed_when: false
+
+- name: Verify | Assert the rules are part of the profile
+  ansible.builtin.assert:
+    that:
+      - item in __verify_apparmor_compiled.stdout_lines | map('trim') | list
+    fail_msg: '{{ item }} missing in the compiled profile'
+  loop: '{{ __verify_apparmor_expected }}'
+
+#
+# Invalid paths are rejected before anything changes
+#
+
+- name: Verify | Run the role with invalid AppArmor paths
+  ansible.builtin.include_tasks: apparmor_invalid.yml
+  loop:
+    - '/srv/molecule-php/app'
+    - {path: '/srv/molecule-php/app'}
+    - ['/srv/molecule-php/app']
+    - [{mode: 'read'}]
+    - [{path: 'srv/molecule-php/app'}]
+    - [{path: '/'}]
+    - [{path: '/srv/*'}]
+    - [{path: '/srv/molecule-php/{app,data}'}]
+    - [{path: '/srv/molecule-php/@{x}'}]
+    - [{path: "/srv/molecule-php/app\n/etc/shadow"}]
+    - [{path: '/srv/molecule-php/../../etc'}]
+    - [{path: '/srv/./molecule-php'}]
+    - [{path: '/srv/molecule-php/app', mode: 'exec'}]
+  loop_control:
+    loop_var: __verify_apparmor_invalid
+    label: '{{ __verify_apparmor_invalid | to_json }}'
+
+# A path that passes the check of main.yml but resolves to /
+- name: Verify | Link a path to the root directory
+  ansible.builtin.file:
+    src: /
+    dest: /var/molecule-php-root
+    state: link
+    owner: root
+    group: root
+
+- name: Verify | Run the AppArmor tasks with a path that resolves to /
+  block:
+    - name: Verify | Include the AppArmor tasks with a path that resolves to /  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+      vars:
+        php_fpm_apparmor_paths:
+          - path: '/var/molecule-php-root'
+
+    - name: Verify | Fail when the path that resolves to / was accepted
+      ansible.builtin.fail:
+        msg: 'The role accepted a path that resolves to /'
+  rescue:
+    - name: Verify | Assert the path that resolves to / was rejected
+      ansible.builtin.assert:
+        that:
+          - "'Validate the resolved paths' in ansible_failed_task.name"
+          - ansible_failed_result.msg is search('must not resolve to /')
+          - ansible_failed_result.msg is search('/var/molecule-php-root')
+        fail_msg: '{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg }}'
+
+- name: Verify | Remove the link to the root directory
+  ansible.builtin.file:
+    path: /var/molecule-php-root
+    state: absent
+
+- name: Verify | Read the AppArmor rules after the invalid paths
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_after_invalid
+
+- name: Verify | Assert the invalid paths changed nothing
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_after_invalid.content == __verify_apparmor_raw.content
+
+#
+# A profile that does not load: rules of another file that do not compile
+#
+
+- name: Verify | Break the php-fpm profile
+  ansible.builtin.copy:
+    content: "no AppArmor rule\n"
+    dest: '{{ __verify_apparmor_broken }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Run the AppArmor tasks with new rules and the broken profile
+  block:
+    - name: Verify | Include the AppArmor tasks with another path  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+      vars:
+        php_fpm_apparmor_paths:
+          - path: '/srv/molecule-php/other'
+
+    - name: Verify | Fail when the profile was accepted
+      ansible.builtin.fail:
+        msg: 'The role accepted a profile that does not load'
+  rescue:
+    - name: Verify | Assert the parser error was reported
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is search('did not load /etc/apparmor.d/php-fpm')
+          - ansible_failed_result.msg is search('is back at its state before the run')
+          - ansible_failed_result.msg is search('run the role again')
+        fail_msg: '{{ ansible_failed_result.msg }}'
+
+- name: Verify | Read the rules after the failed reload
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_kept
+
+- name: Verify | Stat the pending reload after the failure
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_pending_failed
+
+# The rules that loaded before stay
+- name: Verify | Assert the rules of converge are kept and the reload is pending
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_kept.content == __verify_apparmor_raw.content
+      - __verify_apparmor_pending_failed.stat.exists
+
+- name: Verify | Repair the php-fpm profile
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_broken }}'
+    state: absent
+
+# The rules are unchanged now; the pending reload runs all the same
+- name: Verify | Include the AppArmor tasks after the repair  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Check the repeated reload after the new rules
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'new rules'
+
+#
+# An empty list removes the rules, first with the broken profile
+#
+
+- name: Verify | Break the php-fpm profile again
+  ansible.builtin.copy:
+    content: "no AppArmor rule\n"
+    dest: '{{ __verify_apparmor_broken }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Run the AppArmor tasks without paths and the broken profile
+  block:
+    - name: Verify | Include the AppArmor tasks without paths  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+      vars:
+        php_fpm_apparmor_paths: []
+
+    - name: Verify | Fail when the profile was accepted without the rules
+      ansible.builtin.fail:
+        msg: 'The role accepted a profile that does not load'
+  rescue:
+    - name: Verify | Assert the removed rules were reported
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is search('stays removed')
+        fail_msg: '{{ ansible_failed_result.msg }}'
+
+- name: Verify | Stat the rules and the pending reload after the removal
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - '{{ __verify_apparmor_rules }}'
+    - '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_removed
+
+- name: Verify | Assert the rules are removed and the reload is pending
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_removed.results | map(attribute='stat.exists') == [false, true]
+
+- name: Verify | Repair the php-fpm profile once more
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_broken }}'
+    state: absent
+
+# Nothing left to remove; the pending reload runs all the same
+- name: Verify | Include the AppArmor tasks without paths after the repair  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    php_fpm_apparmor_paths: []
+
+- name: Verify | Check the reload after the removal
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'removal'
+
+#
+# AppArmor inactive (the first run on Arch Linux, before the boot with the
+# kernel parameter): the override and the rules are written and compiled,
+# nothing is loaded and the reload is pending; the next run with AppArmor
+# active reloads the profile once
+#
+
+- name: Verify | Remove the override before the inactive run
+  ansible.builtin.file:
+    path: /etc/apparmor.d/local/php-fpm
+    state: absent
+
+- name: Verify | Read the calls of apparmor_parser before the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_inactive
+
+- name: Verify | Include the AppArmor tasks with AppArmor inactive  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    __php_apparmor_active_path: '/nonexistent/molecule-apparmor'
+
+- name: Verify | Read the calls of apparmor_parser after the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_after_inactive
+
+- name: Verify | Read the rules of the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_inactive_rules
+
+- name: Verify | Stat the pending reload after the inactive run
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_inactive
+
+- name: Verify | Assert the rules were written and compiled while AppArmor is inactive
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_inactive_rules.content == __verify_apparmor_raw.content
+      - __verify_apparmor_inactive.stat.exists
+      - __php_apparmor_override_result is changed
+      - __php_apparmor_deployed is changed
+      - __php_apparmor_reload is skipped
+      - __php_apparmor_compile is not skipped
+      - >-
+        (__verify_apparmor_after_inactive.content | b64decode).splitlines()
+        == (__verify_apparmor_before_inactive.content | b64decode).splitlines() + [__verify_apparmor_compile]
+    fail_msg: '{{ __verify_apparmor_after_inactive.content | b64decode }}'
+
+- name: Verify | Include the AppArmor tasks with AppArmor active again  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Check the reload after AppArmor became active
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'inactive'
+
+# A profile that does not compile while AppArmor is inactive: the new rules
+# are put back and the run fails; the reload stays pending
+- name: Verify | Break the php-fpm profile while AppArmor is inactive
+  ansible.builtin.copy:
+    content: "no AppArmor rule\n"
+    dest: '{{ __verify_apparmor_broken }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Run the AppArmor tasks inactive with new rules and the broken profile
+  block:
+    - name: Verify | Include the AppArmor tasks inactive with another path  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+      vars:
+        __php_apparmor_active_path: '/nonexistent/molecule-apparmor'
+        php_fpm_apparmor_paths:
+          - path: '/srv/molecule-php/other'
+
+    - name: Verify | Fail when the profile was accepted while AppArmor is inactive
+      ansible.builtin.fail:
+        msg: 'The role accepted a profile that does not compile'
+  rescue:
+    - name: Verify | Assert the compile error was reported
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is search('did not compile /etc/apparmor.d/php-fpm')
+          - ansible_failed_result.msg is search('php-fpm.d/php is back at its state before the run')
+          - ansible_failed_result.msg is search('run the role again')
+        fail_msg: '{{ ansible_failed_result.msg }}'
+
+- name: Verify | Read the rules after the failed compile
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_compile_kept
+
+- name: Verify | Stat the pending reload after the failed compile
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_compile_pending
+
+- name: Verify | Assert the rules of converge are kept and the reload is pending after the failed compile
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_compile_kept.content == __verify_apparmor_raw.content
+      - __verify_apparmor_compile_pending.stat.exists
+
+- name: Verify | Repair the php-fpm profile after the failed compile
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_broken }}'
+    state: absent
+
+- name: Verify | Include the AppArmor tasks active after the failed compile  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Check the reload after the failed compile
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'failed compile'
+
+#
+# A changed override alone and a profile that does not load: the override
+# is put back, the run fails and the reload is pending
+#
+
+- name: Verify | Change the override by hand
+  ansible.builtin.copy:
+    content: "# molecule override before the run\n"
+    dest: /etc/apparmor.d/local/php-fpm
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Break the php-fpm profile before the override run
+  ansible.builtin.copy:
+    content: "no AppArmor rule\n"
+    dest: '{{ __verify_apparmor_broken }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Run the AppArmor tasks with a changed override and the broken profile
+  block:
+    - name: Verify | Include the AppArmor tasks with a changed override  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+
+    - name: Verify | Fail when the profile was accepted with the override
+      ansible.builtin.fail:
+        msg: 'The role accepted a profile that does not load'
+  rescue:
+    - name: Verify | Assert the override was put back
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is search('did not load /etc/apparmor.d/php-fpm')
+          - ansible_failed_result.msg is search('local/php-fpm is back at its state before the run')
+          - ansible_failed_result.msg is search('php-fpm.d/php is unchanged')
+        fail_msg: '{{ ansible_failed_result.msg }}'
+
+- name: Verify | Read the override after the failed reload
+  ansible.builtin.slurp:
+    src: /etc/apparmor.d/local/php-fpm
+  register: __verify_apparmor_override_kept
+
+- name: Verify | Stat the pending reload after the failed override reload
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_override_pending
+
+- name: Verify | Assert the override before the run is kept and the reload is pending
+  ansible.builtin.assert:
+    that:
+      - (__verify_apparmor_override_kept.content | b64decode) == "# molecule override before the run\n"
+      - __verify_apparmor_override_pending.stat.exists
+
+- name: Verify | Repair the php-fpm profile after the override run
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_broken }}'
+    state: absent
+
+- name: Verify | Read the calls of apparmor_parser before the override repair
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_override_repair
+
+- name: Verify | Include the AppArmor tasks after the override repair  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Read the calls of apparmor_parser after the override repair
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_after_override_repair
+
+- name: Verify | Stat the pending reload after the override repair
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_override_repaired
+
+# One reload for the override written again, the marker is cleared
+- name: Verify | Assert the override was loaded once
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_override_result is changed
+      - >-
+        (__verify_apparmor_after_override_repair.content | b64decode).splitlines()
+        == (__verify_apparmor_before_override_repair.content | b64decode).splitlines() + [__verify_apparmor_reload]
+      - not __verify_apparmor_override_repaired.stat.exists
+    fail_msg: '{{ __verify_apparmor_after_override_repair.content | b64decode }}'
+
+#
+# A rules file written by hand (earlier README: "a rule of your own in
+# php-fpm.d/"): never overwritten; with paths the run fails before any
+# change, without paths it stays and the run warns
+#
+
+- name: Verify | Write a rules file by hand
+  ansible.builtin.copy:
+    content: "\"/srv/molecule-hand/\" r,\n"
+    dest: '{{ __verify_apparmor_rules }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Verify | Read the calls of apparmor_parser before the hand-written file
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_hand
+
+- name: Verify | Run the AppArmor tasks with paths and the hand-written file
+  block:
+    - name: Verify | Include the AppArmor tasks with the hand-written file  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: apparmor.yml
+
+    - name: Verify | Fail when the hand-written file was overwritten
+      ansible.builtin.fail:
+        msg: 'The role accepted a rules file it did not write'
+  rescue:
+    - name: Verify | Assert the hand-written file was reported
+      ansible.builtin.assert:
+        that:
+          - "'Validate the rules file is the role' in ansible_failed_task.name"
+          - ansible_failed_result.msg is search('was not written by this role')
+          - ansible_failed_result.msg is search('Move its rules into php_fpm_apparmor_paths')
+          - ansible_failed_result.msg is search('Nothing was changed')
+        fail_msg: '{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg }}'
+
+- name: Verify | Include the AppArmor tasks without paths and the hand-written file  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    php_fpm_apparmor_paths: []
+
+- name: Verify | Read the hand-written file after both runs
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_hand
+
+- name: Verify | Read the calls of apparmor_parser after the hand-written file
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_after_hand
+
+- name: Verify | Stat the pending reload after the hand-written file
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_hand_pending
+
+- name: Verify | Assert the hand-written file stayed and was reported
+  ansible.builtin.assert:
+    that:
+      - (__verify_apparmor_hand.content | b64decode) == '"/srv/molecule-hand/" r,\n'
+      - __php_apparmor_foreign_warning is not skipped
+      - __php_apparmor_foreign_warning.msg is search('was not written by this role and stays in place')
+      - __php_apparmor_removed is skipped
+      - __verify_apparmor_after_hand.content == __verify_apparmor_before_hand.content
+      - not __verify_apparmor_hand_pending.stat.exists
+    fail_msg: '{{ __verify_apparmor_hand.content | b64decode }}'
+
+- name: Verify | Remove the hand-written file
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_rules }}'
+    state: absent
+
+#
+# Another ansible_managed text (ansible.cfg changed between runs): the
+# role's file stays its own, the runs neither fail nor change it twice
+#
+
+- name: Verify | Include the AppArmor tasks with another ansible_managed text  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    ansible_managed: 'Molecule other header'
+
+- name: Verify | Read the rules of the other ansible_managed text
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_other_header
+
+- name: Verify | Assert the rules carry the other ansible_managed text
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_deployed is changed
+      - "'# Molecule other header' in __verify_lines"
+      - "'# marcstraube.common.php: php_fpm_apparmor_paths' in __verify_lines"
+    fail_msg: '{{ __verify_lines | to_json }}'
+  vars:
+    __verify_lines: '{{ (__verify_apparmor_other_header.content | b64decode).splitlines() }}'
+
+- name: Verify | Include the AppArmor tasks with the other ansible_managed text again  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    ansible_managed: 'Molecule other header'
+
+- name: Verify | Assert the second run with the other text changed nothing
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_deployed is not changed
+      - __php_apparmor_foreign_warning is skipped
+
+# Back to the default text, which task context does not define
+- name: Verify | Include the AppArmor tasks with the default ansible_managed text  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Read the rules of the default ansible_managed text
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_default_header
+
+- name: Verify | Assert the rules are back at the default text
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_deployed is changed
+      - __verify_apparmor_default_header.content == __verify_apparmor_raw.content
+
+#
+# Disabled profile and force-complain
+#
+
+- name: Verify | Remove the AppArmor rules before the disabled profile
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_rules }}'
+    state: absent
+
+- name: Verify | Read the calls of apparmor_parser before the disabled profile
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_disabled
+
+- name: Verify | Disable the php-fpm profile
+  ansible.builtin.file:
+    src: /etc/apparmor.d/php-fpm
+    dest: /etc/apparmor.d/disable/php-fpm
+    state: link
+
+- name: Verify | Include the AppArmor tasks with the disabled profile  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Read the calls of apparmor_parser with the disabled profile
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_after_disabled
+
+- name: Verify | Stat the rules and the pending reload with the disabled profile
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - '{{ __verify_apparmor_rules }}'
+    - '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_disabled
+
+# The rules are written for a later start of the profile; nothing loads it,
+# which would enable the disabled profile
+- name: Verify | Assert the rules were written without a reload
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_disabled.results | map(attribute='stat.exists') == [true, false]
+      - __verify_apparmor_after_disabled.content == __verify_apparmor_before_disabled.content
+      - __php_apparmor_deployed is changed
+    fail_msg: '{{ __verify_apparmor_after_disabled.content | b64decode }}'
+
+- name: Verify | Enable the php-fpm profile
+  ansible.builtin.file:
+    path: /etc/apparmor.d/disable/php-fpm
+    state: absent
+
+- name: Verify | Create the force-complain directory
+  ansible.builtin.file:
+    path: /etc/apparmor.d/force-complain
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Verify | Force the php-fpm profile into complain mode
+  ansible.builtin.file:
+    src: /etc/apparmor.d/php-fpm
+    dest: /etc/apparmor.d/force-complain/php-fpm
+    state: link
+
+# Removed first, so the run writes the rules again and reloads
+- name: Verify | Remove the AppArmor rules before force-complain
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_rules }}'
+    state: absent
+
+- name: Verify | Include the AppArmor tasks with force-complain  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Read the calls of apparmor_parser with force-complain
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_complain
+
+- name: Verify | Assert the profile was reloaded in complain mode
+  ansible.builtin.assert:
+    that:
+      - (__verify_apparmor_complain.content | b64decode).splitlines() | last == '-r -C /etc/apparmor.d/php-fpm'
+    fail_msg: '{{ __verify_apparmor_complain.content | b64decode }}'
+
+- name: Verify | Leave force-complain
+  ansible.builtin.file:
+    path: /etc/apparmor.d/force-complain/php-fpm
+    state: absent
+
+#
+# A changed override on a host without rules (no php-fpm.d directory): the
+# profile is reloaded, nothing is written to the directory
+#
+
+- name: Verify | Remove the override and the rules directory
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - /etc/apparmor.d/local/php-fpm
+    - '{{ __verify_apparmor_rules | dirname }}'
+
+- name: Verify | Include the AppArmor tasks without the rules directory  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    php_fpm_apparmor_paths: []
+
+- name: Verify | Read the calls of apparmor_parser after the override alone
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_override_log
+
+- name: Verify | Stat the rules directory after the override alone
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_rules | dirname }}'
+  register: __verify_apparmor_override_dir
+
+- name: Verify | Assert the override alone was loaded
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_override_result is changed
+      - __php_apparmor_reload is changed
+      - (__verify_apparmor_override_log.content | b64decode).splitlines() | last == __verify_apparmor_reload
+      - not __verify_apparmor_override_dir.stat.exists
+    fail_msg: '{{ __verify_apparmor_override_log.content | b64decode }}'
+
+#
+# A path with a space and characters with a meaning in AppArmor rules: the
+# rules quote and escape it, and the profile loads with them
+#
+
+- name: Verify | Include the AppArmor tasks with an unusual path  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+  vars:
+    php_fpm_apparmor_paths:
+      - path: '/srv/molecule php/a"b\c@d'
+        mode: 'write'
+
+- name: Verify | Read the rules of the unusual path
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_unusual
+
+- name: Verify | Read the calls of apparmor_parser with the unusual path
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_unusual_log
+
+- name: Verify | Assert the rules of the unusual path
+  ansible.builtin.assert:
+    that:
+      - __verify_lines == __verify_unusual_expected
+      - __php_apparmor_reload is changed
+      - (__verify_apparmor_unusual_log.content | b64decode).splitlines() | last == __verify_apparmor_reload
+    fail_msg: '{{ __verify_lines | to_json }}'
+  vars:
+    __verify_unusual_expected:
+      - '"/srv/molecule php/a\"b\\c@d/" rw,'
+      - '"/srv/molecule php/a\"b\\c@d/**" rwk,'
+    __verify_lines: >-
+      {{ (__verify_apparmor_unusual.content | b64decode).splitlines()
+         | reject('match', '#') | select | list }}
+
+- name: Verify | Include the AppArmor tasks with the rules of converge  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Read the restored AppArmor rules
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_rules }}'
+  register: __verify_apparmor_restored
+
+- name: Verify | Assert the rules of converge are back
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_restored.content == __verify_apparmor_raw.content

@@ -353,7 +353,8 @@ php_versions:
   outside the default socket directories, and the session files and uploads
   in `/tmp` (the default of Arch Linux; FPM has a private `/tmp`). A
   `session.save_path` or `upload_tmp_dir` elsewhere than `/tmp` and
-  `/var/lib/php` needs a rule of your own in `/etc/apparmor.d/php-fpm.d/`.
+  `/var/lib/php` needs an entry with `mode: 'write'` in
+  `php_fpm_apparmor_paths` (see [AppArmor](#apparmor)).
 - **SELinux (EL):** sockets in the default socket directory inherit its
   `httpd_var_run_t` context (Remi maps its tree onto the system paths). A
   `listen` path elsewhere needs a matching file context.
@@ -432,6 +433,80 @@ Guzzle reads `HTTPS_PROXY` and `NO_PROXY` from the environment. It ignores
 `HTTP_PROXY` under a web SAPI, since a request header `Proxy:` would show up
 as `HTTP_PROXY` there (httpoxy). libcurl reads the lowercase `http_proxy` and
 `https_proxy` itself, which a request header cannot set.
+
+### AppArmor
+
+| Variable                 | Default | Description                                          |
+|--------------------------|---------|------------------------------------------------------|
+| `php_fpm_apparmor_paths` | `[]`    | Directories PHP-FPM may read or write under AppArmor |
+
+The packaged `php-fpm` AppArmor profile confines every PHP-FPM master and
+worker, but grants no files of an application. Arch Linux ships it with the
+`apparmor` package and enforces it, so an application there gets "Permission
+denied" without rules of its own; Debian ships it with `apparmor-profiles` in
+complain mode, where a missing rule is only logged. EL has no AppArmor.
+
+The profile includes every file of `/etc/apparmor.d/php-fpm.d/`. Roles that
+install a PHP application write their rules there themselves, such as the
+PostfixAdmin, Roundcube and SOGo roles of
+[`marcstraube.server`](https://github.com/marcstraube/ansible-collection-server).
+For an application without such a role, for example a site served by nginx
+or Apache, list its directories in `php_fpm_apparmor_paths`; the role writes
+them to `/etc/apparmor.d/php-fpm.d/php`:
+
+```yaml
+php_fpm_apparmor_paths:
+  - path: '/srv/http/example.org'
+  - path: '/srv/http/example.org/cache'
+    mode: 'write'
+```
+
+| Key    | Default  | Description                                                               |
+|--------|----------|---------------------------------------------------------------------------|
+| `path` | —        | Absolute directory; the rules cover it and everything below it            |
+| `mode` | `'read'` | `read`, or `write` to also create, change, delete and lock files below it |
+
+- **Paths:** absolute, not `/` itself, without the characters AppArmor reads
+  as globs or variables (`*`, `?`, `[`, `]`, `{`, `}`, `^`), without control
+  characters and without `.` or `..` segments, and not resolving to `/` or
+  to a path with control characters through a symlink; the role fails before
+  it changes anything otherwise. AppArmor matches the real path of a file,
+  so the rules name the path with its symlinks resolved, quoted and escaped;
+  a comment above each pair of rules shows the configured and the resolved
+  path. Whoever can write to a directory along a symlinked path can point
+  the symlink elsewhere and redirect the rules with the next run, so keep
+  the configured paths and their parent directories owned by root.
+- **Loading:** the role writes the override `/etc/apparmor.d/local/php-fpm`
+  and the rules wherever the profile is installed, also while AppArmor is
+  inactive, and reloads the profile while AppArmor is active, with `-C` when
+  the profile is in `force-complain`. While AppArmor is inactive it compiles
+  the profile without loading it, so the next boot does not find it broken.
+  A disabled profile is not loaded (that would enable it); the override and
+  the rules apply once it is enabled. On Arch Linux AppArmor becomes active
+  with the boot after
+  [`marcstraube.common.apparmor`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/apparmor/README.md)
+  set the kernel parameter; that boot loads the profile with the override
+  and the rules. A reload that fails or cannot run yet is repeated by the
+  next run (marker `/etc/apparmor.d/local/.php-fpm.reload-pending`); when
+  the profile does not load or compile, a new override and new rules are put
+  back to their state before the run and the run fails with the parser
+  error. A first `--check` on a host without `/etc/apparmor.d/php-fpm.d`
+  shows only the directory it would create, not the rules or the reload.
+- **Removal:** an empty list removes `/etc/apparmor.d/php-fpm.d/php` and
+  reloads the profile. The files of other roles in the directory are left
+  alone.
+- **Rules written by hand:** earlier versions of this README pointed to a
+  rule of your own in `/etc/apparmor.d/php-fpm.d/` without naming a file.
+  The role never overwrites or removes a `php` file there that lacks the
+  line `# marcstraube.common.php: php_fpm_apparmor_paths` its template
+  writes: with an empty list it leaves the file and prints a warning, with
+  paths it fails before any change. Move such rules into
+  `php_fpm_apparmor_paths` and remove the file, or rename it.
+- **Shared profile:** all PHP versions and all pools run under the one
+  `php-fpm` profile, so the rules apply to every pool on the host. AppArmor
+  does not separate the applications from each other here; that takes pools
+  of their own with their own users and file permissions (see
+  [Named pools](#named-pools) and [Pool isolation](#pool-isolation)).
 
 ### Composer
 
@@ -618,6 +693,23 @@ molecule test -s pools
 
 Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 
+The `default` scenario gives Arch Linux and Debian an AppArmor host as far
+as a container can be one: the packaged `php-fpm` profile, a stand-in for
+the directory that marks AppArmor as active, and an `apparmor_parser` that
+compiles without loading. Verify checks the rules of
+`php_fpm_apparmor_paths` (a symlinked path resolved, with the comment of
+configured and resolved path), that the profile compiles with them and was
+reloaded once, the rejected invalid paths (also one that resolves to `/`), a
+profile that does not load (the run fails, a new override or new rules are
+put back, the next run repeats the reload) with new rules, with an empty
+list and with a changed override alone, AppArmor inactive (the override and
+the rules are written and compiled, also with a profile that does not
+compile; the next active run reloads), a rules file written by hand (kept
+with a warning without paths, the run fails with paths), a disabled profile
+(no reload), a profile in force-complain (`-C`), a changed override on a
+host without rules (reloaded, no directory created) and a path that needs
+quoting; on EL, that no rules are written.
+
 The `appstream` scenario installs a non-default AppStream version on Rocky
 Linux (the `php:8.3` module stream on Rocky 9, the `php8.4-*` package set
 on Rocky 10), with Composer from EPEL on Rocky 9 and from `composer.phar`
@@ -724,6 +816,16 @@ install it.
 
 ## References
 
+Related roles:
+
+- [marcstraube.common.apparmor](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/apparmor/README.md)
+  — enables AppArmor, which loads the `php-fpm` profile
+- [marcstraube.server](https://github.com/marcstraube/ansible-collection-server)
+  — PHP application roles with AppArmor rules of their own
+
+External:
+
+- [apparmor.d(5): profile syntax, file rules and globbing](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html)
 - [Sury PHP repository](https://deb.sury.org)
 - [Remi PHP repository](https://rpms.remirepo.net)
 - [Remi parallel install guide](https://blog.remirepo.net/post/2024/12/18/Install-PHP-8.4-on-Fedora-RHEL-CentOS-Alma-Rocky-or-other-clone)

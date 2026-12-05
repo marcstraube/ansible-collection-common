@@ -248,6 +248,29 @@ php_fpm_pools_exclusive: false
 php_fpm_pools_keep: []
 
 #
+# AppArmor
+#
+# The packaged php-fpm AppArmor profile (Arch Linux: enforced; Debian:
+# apparmor-profiles, complain mode; EL has no AppArmor) grants no files of
+# an application. Where the profile exists, the role writes rules for these
+# directories to /etc/apparmor.d/php-fpm.d/php and reloads the profile while
+# AppArmor is active. The profile is shared: the rules apply to every pool
+# of every PHP version. An empty list removes the file.
+# Entry keys:
+#   path - absolute directory (required); no AppArmor glob characters
+#          (* ? [ ] { } ^), no control characters, no . or .. segments, not /
+#          (also not through a symlink).
+#          The rules name its real path (symlinks resolved).
+#   mode - 'read' (default): the directory and everything below it
+#          'write': also create, change, delete and lock files below it
+# Example:
+#   php_fpm_apparmor_paths:
+#     - path: '/srv/http/example.org'
+#     - path: '/srv/http/example.org/cache'
+#       mode: 'write'
+php_fpm_apparmor_paths: []
+
+#
 # Composer
 #
 

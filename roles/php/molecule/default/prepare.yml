@@ -67,3 +67,49 @@
         state: present
       retries: 3
       delay: 5
+
+    # A host with AppArmor as far as a container can be one (Arch, Debian):
+    # the packaged php-fpm profile, the directory that marks AppArmor as
+    # active (a tmpfs in place of securityfs) and a wrapper around
+    # apparmor_parser that records the call and compiles the profile without
+    # loading it. EL has no AppArmor.
+    - name: Prepare | Set up AppArmor
+      when: ansible_facts['os_family'] != 'RedHat'
+      block:
+        - name: Prepare | Install the php-fpm AppArmor profile
+          ansible.builtin.package:
+            name: '{{ __prepare_apparmor_packages[ansible_facts["os_family"]] }}'
+            state: present
+          retries: 3
+          delay: 5
+          vars:
+            __prepare_apparmor_packages:
+              Archlinux: [apparmor]
+              Debian: [apparmor, apparmor-profiles]
+
+        - name: Prepare | Mount a tmpfs in place of securityfs
+          ansible.posix.mount:
+            src: tmpfs
+            path: /sys/kernel/security
+            fstype: tmpfs
+            opts: mode=0755
+            state: ephemeral
+
+        - name: Prepare | Mark AppArmor as active
+          ansible.builtin.file:
+            path: /sys/kernel/security/apparmor
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Prepare | Deploy the apparmor_parser wrapper
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              echo "$*" >> /root/molecule-apparmor-parser.log
+              exec /usr/sbin/apparmor_parser --skip-kernel-load --skip-cache "$@"
+            dest: /usr/local/sbin/apparmor_parser
+            owner: root
+            group: root
+            mode: '0755'
