@@ -1,0 +1,24 @@
+---
+# The whole role with php_fpm_apparmor_paths set to
+# __verify_apparmor_invalid: the validation in main.yml fails the run before
+# anything changes.
+- name: Verify | Run the role with invalid AppArmor paths
+  block:
+    - name: Verify | Include php role with invalid AppArmor paths  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        php_fpm_apparmor_paths: '{{ __verify_apparmor_invalid }}'
+
+    - name: Verify | Fail when the invalid AppArmor paths were accepted
+      ansible.builtin.fail:
+        msg: 'The role accepted php_fpm_apparmor_paths {{ __verify_apparmor_invalid | to_json }}'
+  rescue:
+    - name: Verify | Assert the invalid AppArmor paths were rejected
+      ansible.builtin.assert:
+        that:
+          - "'Validate php_fpm_apparmor_paths' in ansible_failed_task.name"
+          - ansible_failed_result.msg is search('php_fpm_apparmor_paths must be a list of mappings')
+        fail_msg: >-
+          {{ __verify_apparmor_invalid | to_json }}: {{ ansible_failed_task.name }}:
+          {{ ansible_failed_result.msg }}

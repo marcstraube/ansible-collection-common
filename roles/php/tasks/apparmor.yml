@@ -1,6 +1,6 @@
 ---
 #
-# AppArmor integration for versioned PHP-FPM variants
+# AppArmor integration of PHP-FPM
 #
 # The packaged php-fpm profile attaches to /usr/bin/php-fpm* and
 # therefore also confines the versioned variants (php-fpm84, ...), but
@@ -11,34 +11,300 @@
 # grants the sockets of named pools outside the default directories and
 # the session files and uploads in /tmp.
 #
+# The profile grants no files of an application; it includes every file
+# of /etc/apparmor.d/php-fpm.d, where the role writes the rules of
+# php_fpm_apparmor_paths. The profile comes with the apparmor package
+# (Arch Linux, enforced) or with apparmor-profiles (Debian, complain
+# mode). The override and the rules are written whenever the profile
+# exists: on Arch Linux AppArmor becomes active only with the boot after
+# the common apparmor role set the kernel parameter, and that boot loads
+# the profile with them. While AppArmor is inactive the role compiles the
+# profile without loading it; the reload waits for the first active run.
+#
 
 - name: AppArmor | Check if AppArmor is active
   ansible.builtin.stat:
-    path: /sys/kernel/security/apparmor
+    path: '{{ __php_apparmor_active_path }}'
   register: __php_apparmor_active
 
 - name: AppArmor | Check if packaged php-fpm profile exists
   ansible.builtin.stat:
-    path: /etc/apparmor.d/php-fpm
-  register: __php_apparmor_profile
-  when: __php_apparmor_active.stat.exists
+    path: '{{ __php_apparmor_profile }}'
+  register: __php_apparmor_profile_stat
 
-- name: AppArmor | Deploy local override for php-fpm
-  ansible.builtin.template:
-    src: 'apparmor-local-php-fpm.j2'
-    dest: '/etc/apparmor.d/local/php-fpm'
-    owner: root
-    group: root
-    mode: '0644'
-  register: __php_apparmor_override
-  when:
-    - __php_apparmor_active.stat.exists
-    - __php_apparmor_profile.stat.exists | default(false)
+- name: AppArmor | Manage the override and the rules of the PHP applications
+  when: __php_apparmor_profile_stat.stat.exists
+  vars:
+    __php_apparmor_disabled: '{{ __php_apparmor_mode.results[0].stat.exists }}'
+    # A rules file without the marker line of the template was not written
+    # by the role; the ansible_managed text may change between runs and is
+    # not defined in task context, so it cannot tell
+    __php_apparmor_foreign: >-
+      {{ __php_apparmor_previous.content is defined
+         and __php_apparmor_rules_marker not in (__php_apparmor_previous.content | b64decode).splitlines() }}
+    __php_apparmor_changed: >-
+      {{ __php_apparmor_override_result is changed
+         or __php_apparmor_deployed is changed or __php_apparmor_removed is changed }}
+  block:
+    # A disabled profile is not loaded; one in force-complain is loaded in
+    # complain mode
+    - name: AppArmor | Check the mode of the php-fpm profile
+      ansible.builtin.stat:
+        path: '{{ item }}/{{ __php_apparmor_profile | basename }}'
+      loop:
+        - '{{ __php_apparmor_profile | dirname }}/disable'
+        - '{{ __php_apparmor_profile | dirname }}/force-complain'
+      register: __php_apparmor_mode
 
-# Runs immediately, not as a handler: the reloaded profile must be in
-# place before the service tasks start the versioned FPM units.
-- name: AppArmor | Reload php-fpm profile  # noqa: no-handler
-  ansible.builtin.command:
-    cmd: 'apparmor_parser -r /etc/apparmor.d/php-fpm'
-  changed_when: true
-  when: __php_apparmor_override is changed
+    #
+    # Checks before any change
+    #
+
+    # AppArmor matches the path behind symlinks
+    - name: AppArmor | Resolve the paths of the rules
+      ansible.builtin.command:
+        argv: "{{ ['realpath', '-m', '--'] + php_fpm_apparmor_paths | map(attribute='path') | list }}"
+      register: __php_apparmor_realpath
+      changed_when: false
+      check_mode: false
+      when: php_fpm_apparmor_paths | length > 0
+
+    # A symlink to / would make the rules cover every file; a symlink target
+    # with a line break would shift the rules against their entries
+    - name: AppArmor | Validate the resolved paths of the rules
+      ansible.builtin.assert:
+        that:
+          - __php_apparmor_realpath.stdout_lines | length == php_fpm_apparmor_paths | length
+          - "'/' not in __php_apparmor_realpath.stdout_lines"
+          - __php_apparmor_realpath.stdout_lines | select('search', '[\\x00-\\x1f\\x7f]') | list | length == 0
+        fail_msg: >-
+          php_fpm_apparmor_paths must not resolve to / or to a path with
+          control characters (resolved {{ __php_resolved | to_json }}).
+          Nothing was changed.
+        quiet: true
+      vars:
+        __php_resolved: >-
+          {{ dict(php_fpm_apparmor_paths | map(attribute='path')
+                  | zip(__php_apparmor_realpath.stdout_lines)) }}
+      when: php_fpm_apparmor_paths | length > 0
+
+    # Restored when the profile does not load with the new rules; also tells
+    # a rules file of the role from one written by hand
+    - name: AppArmor | Read the current rules
+      ansible.builtin.slurp:
+        src: '{{ __php_apparmor_rules }}'
+      register: __php_apparmor_previous
+      failed_when: false
+
+    # The README of earlier versions sent extra rules to php-fpm.d without
+    # naming a file; the role never overwrites such a file
+    - name: AppArmor | Validate the rules file is the role's own
+      ansible.builtin.assert:
+        that:
+          - not __php_apparmor_foreign | bool
+        fail_msg: >-
+          {{ __php_apparmor_rules }} was not written by this role (it lacks
+          the line '{{ __php_apparmor_rules_marker }}'). Move its rules into
+          php_fpm_apparmor_paths and remove the file, or rename it, then run
+          the role again. Nothing was changed.
+        quiet: true
+      when: php_fpm_apparmor_paths | length > 0
+
+    #
+    # Override and rules
+    #
+
+    # Restored when the profile does not load with the new override
+    - name: AppArmor | Read the current override
+      ansible.builtin.slurp:
+        src: '{{ __php_apparmor_override }}'
+      register: __php_apparmor_previous_override
+      failed_when: false
+
+    - name: AppArmor | Deploy local override for php-fpm
+      ansible.builtin.template:
+        src: 'apparmor-local-php-fpm.j2'
+        dest: '{{ __php_apparmor_override }}'
+        owner: root
+        group: root
+        mode: '0644'
+      register: __php_apparmor_override_result
+
+    - name: AppArmor | Create the rules directory of the php-fpm profile
+      ansible.builtin.file:
+        path: '{{ __php_apparmor_rules | dirname }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      register: __php_apparmor_dir
+      when: php_fpm_apparmor_paths | length > 0
+
+    - name: AppArmor | Deploy the rules
+      ansible.builtin.template:
+        src: 'apparmor-php-fpm.j2'
+        dest: '{{ __php_apparmor_rules }}'
+        owner: root
+        group: root
+        mode: '0644'
+      register: __php_apparmor_deployed
+      # In check mode a missing directory is not created
+      when:
+        - php_fpm_apparmor_paths | length > 0
+        - not (ansible_check_mode and __php_apparmor_dir is changed)
+
+    - name: AppArmor | Warn about a rules file written by hand
+      ansible.builtin.debug:
+        msg: >-
+          {{ __php_apparmor_rules }} was not written by this role and stays in
+          place, although php_fpm_apparmor_paths is empty. Move its rules into
+          php_fpm_apparmor_paths, or rename the file to keep it apart from the
+          role's.
+      register: __php_apparmor_foreign_warning
+      when:
+        - php_fpm_apparmor_paths | length == 0
+        - __php_apparmor_foreign | bool
+
+    - name: AppArmor | Remove the rules
+      ansible.builtin.file:
+        path: '{{ __php_apparmor_rules }}'
+        state: absent
+      register: __php_apparmor_removed
+      when:
+        - php_fpm_apparmor_paths | length == 0
+        - not __php_apparmor_foreign | bool
+
+    - name: AppArmor | Report the rules of the disabled profile
+      ansible.builtin.debug:
+        msg: >-
+          The php-fpm profile is disabled
+          ({{ __php_apparmor_mode.results[0].stat.path }}); the override and
+          the rules apply once it is enabled.
+      when:
+        - __php_apparmor_disabled | bool
+        - __php_apparmor_changed | bool
+
+    - name: AppArmor | Report the rules while AppArmor is inactive
+      ansible.builtin.debug:
+        msg: >-
+          AppArmor is not active ({{ __php_apparmor_active_path }} does not
+          exist); the override and the rules compile and apply once it is,
+          usually with the next boot.
+      when:
+        - not __php_apparmor_active.stat.exists
+        - __php_apparmor_changed | bool
+
+    #
+    # Reload
+    #
+
+    # A reload that failed or did not happen (an interrupted run, AppArmor
+    # not active yet) is repeated on the next run with AppArmor active, also
+    # when nothing changed then
+    - name: AppArmor | Check for a pending reload
+      ansible.builtin.stat:
+        path: '{{ __php_apparmor_pending }}'
+      register: __php_apparmor_pending_stat
+
+    - name: AppArmor | Mark the reload as pending
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ __php_apparmor_pending }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when:
+        - not __php_apparmor_disabled | bool
+        - __php_apparmor_changed | bool
+
+    # Runs immediately, not as a handler: the reloaded profile must be in
+    # place before the service tasks start the versioned FPM units. Running
+    # workers get the replaced profile at once. While AppArmor is inactive
+    # the profile is compiled, so the boot does not find it broken.
+    - name: AppArmor | Load the rules
+      when:
+        - not __php_apparmor_disabled | bool
+        - __php_apparmor_changed | bool or __php_apparmor_pending_stat.stat.exists
+      block:
+        - name: AppArmor | Reload the php-fpm profile
+          ansible.builtin.command:
+            argv: >-
+              {{ ['apparmor_parser', '-r']
+                 + (['-C'] if __php_apparmor_mode.results[1].stat.exists else [])
+                 + [__php_apparmor_profile] }}
+          register: __php_apparmor_reload
+          changed_when: true
+          when: __php_apparmor_active.stat.exists
+
+        - name: AppArmor | Compile the php-fpm profile
+          ansible.builtin.command:
+            argv: ['apparmor_parser', '--skip-kernel-load', '--skip-cache', '{{ __php_apparmor_profile }}']
+          register: __php_apparmor_compile
+          changed_when: false
+          when:
+            - not __php_apparmor_active.stat.exists
+            - __php_apparmor_changed | bool
+
+        - name: AppArmor | Clear the pending reload
+          ansible.builtin.file:
+            path: '{{ __php_apparmor_pending }}'
+            state: absent
+          when: __php_apparmor_active.stat.exists
+      rescue:
+        # A new override or new rules the profile does not load with are
+        # replaced by the ones before (another file may be the cause), so the
+        # next boot loads the profile. Removed rules stay removed.
+        - name: AppArmor | Restore the override before the run
+          ansible.builtin.copy:
+            content: '{{ __php_apparmor_previous_override.content | b64decode }}'
+            dest: '{{ __php_apparmor_override }}'
+            owner: root
+            group: root
+            mode: '0644'
+          when:
+            - __php_apparmor_override_result is changed
+            - __php_apparmor_previous_override.content is defined
+
+        - name: AppArmor | Remove the new override
+          ansible.builtin.file:
+            path: '{{ __php_apparmor_override }}'
+            state: absent
+          when:
+            - __php_apparmor_override_result is changed
+            - __php_apparmor_previous_override.content is not defined
+
+        - name: AppArmor | Restore the rules before the run
+          ansible.builtin.copy:
+            content: '{{ __php_apparmor_previous.content | b64decode }}'
+            dest: '{{ __php_apparmor_rules }}'
+            owner: root
+            group: root
+            mode: '0644'
+          when:
+            - __php_apparmor_deployed is changed
+            - __php_apparmor_previous.content is defined
+
+        - name: AppArmor | Remove the new rules
+          ansible.builtin.file:
+            path: '{{ __php_apparmor_rules }}'
+            state: absent
+          when:
+            - __php_apparmor_deployed is changed
+            - __php_apparmor_previous.content is not defined
+
+        - name: AppArmor | Fail on the php-fpm profile
+          ansible.builtin.fail:
+            msg: >-
+              apparmor_parser did not {{ 'load' if __php_apparmor_active.stat.exists else 'compile' }}
+              {{ __php_apparmor_profile }}
+              ({{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) | trim }}).
+              {{ 'PHP-FPM keeps the profile that was loaded before; '
+                 if __php_apparmor_active.stat.exists else '' -}}
+              {{ __php_apparmor_override }}
+              {{ 'is back at its state before the run' if __php_apparmor_override_result is changed
+                 else 'is unchanged' }}
+              and {{ __php_apparmor_rules }}
+              {{ 'is back at its state before the run' if __php_apparmor_deployed is changed
+                 else 'stays removed' if __php_apparmor_removed is changed
+                 else 'is unchanged' }}.
+              Fix the profile and run the role again; it repeats the reload.
