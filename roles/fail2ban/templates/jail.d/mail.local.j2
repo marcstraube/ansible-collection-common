@@ -8,6 +8,7 @@ port = {{ fail2ban_postfix_port }}
 logpath = {{ fail2ban_postfix_logpath }}
 maxretry = {{ fail2ban_postfix_maxretry }}
 bantime = {{ fail2ban_postfix_bantime }}
+findtime = {{ fail2ban_postfix_findtime }}
 mode = {{ fail2ban_postfix_mode }}
 {% endif %}
 {% if fail2ban_postfix_sasl_enabled %}
@@ -18,6 +19,7 @@ port = {{ fail2ban_postfix_sasl_port }}
 logpath = {{ fail2ban_postfix_sasl_logpath }}
 maxretry = {{ fail2ban_postfix_sasl_maxretry }}
 bantime = {{ fail2ban_postfix_sasl_bantime }}
+findtime = {{ fail2ban_postfix_sasl_findtime }}
 {% endif %}
 {% if fail2ban_postfix_rbl_enabled %}
 
@@ -27,6 +29,7 @@ port = {{ fail2ban_postfix_rbl_port }}
 logpath = {{ fail2ban_postfix_rbl_logpath }}
 maxretry = {{ fail2ban_postfix_rbl_maxretry }}
 bantime = {{ fail2ban_postfix_rbl_bantime }}
+findtime = {{ fail2ban_postfix_rbl_findtime }}
 {% endif %}
 {% if fail2ban_dovecot_enabled %}
 
@@ -36,6 +39,7 @@ port = {{ fail2ban_dovecot_port }}
 logpath = {{ fail2ban_dovecot_logpath }}
 maxretry = {{ fail2ban_dovecot_maxretry }}
 bantime = {{ fail2ban_dovecot_bantime }}
+findtime = {{ fail2ban_dovecot_findtime }}
 {% endif %}
 {% if fail2ban_sogo_enabled %}
 {% set sogo_backend = __fail2ban_sogo_jail_backend %}
@@ -51,6 +55,7 @@ logpath = {{ fail2ban_sogo_logpath }}
 {% endif %}
 maxretry = {{ fail2ban_sogo_maxretry }}
 bantime = {{ fail2ban_sogo_bantime }}
+findtime = {{ fail2ban_sogo_findtime }}
 {% endif %}
 {% if fail2ban_roundcube_enabled %}
 
@@ -60,4 +65,5 @@ port = {{ fail2ban_roundcube_port }}
 logpath = {{ fail2ban_roundcube_logpath }}
 maxretry = {{ fail2ban_roundcube_maxretry }}
 bantime = {{ fail2ban_roundcube_bantime }}
+findtime = {{ fail2ban_roundcube_findtime }}
 {% endif %}

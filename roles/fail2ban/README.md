@@ -47,6 +47,13 @@ overrides if needed.
 | `fail2ban_findtime`   | `10m`                    | Time window for maxretry       |
 | `fail2ban_maxretry`   | `5`                      | Default max retries before ban |
 
+Every jail with its own ban duration also has its own detection window,
+`fail2ban_<jail>_findtime`, which defaults to `fail2ban_findtime`. Only the
+recidive jail has a default of its own (`1d`). The role writes `findtime` into
+each of its jail sections, so a window for one of these jails set elsewhere,
+such as an entry of the same name in `fail2ban_custom_jails` or another file in
+`jail.d`, no longer applies; set `fail2ban_<jail>_findtime` instead.
+
 ### Progressive Ban Times
 
 | Variable                                | Default         | Description                  |
@@ -101,26 +108,33 @@ overrides if needed.
 
 ### SSH Jails
 
-| Variable                      | Default  | Description                                 |
-|-------------------------------|----------|---------------------------------------------|
-| `fail2ban_sshd_enabled`       | `true`   | Enable SSH jail                             |
-| `fail2ban_sshd_port`          | `ssh`    | SSH port                                    |
-| `fail2ban_sshd_maxretry`      | `5`      | Max retries                                 |
-| `fail2ban_sshd_bantime`       | `1h`     | Ban duration                                |
-| `fail2ban_sshd_mode`          | `normal` | Filter mode: `normal`, `ddos`, `aggressive` |
-| `fail2ban_sshd_ddos_enabled`  | `false`  | Enable SSH DDoS jail                        |
-| `fail2ban_sshd_ddos_maxretry` | `6`      | DDoS max retries                            |
+| Variable                      | Default                   | Description                                 |
+|-------------------------------|---------------------------|---------------------------------------------|
+| `fail2ban_sshd_enabled`       | `true`                    | Enable SSH jail                             |
+| `fail2ban_sshd_port`          | `ssh`                     | SSH port                                    |
+| `fail2ban_sshd_maxretry`      | `5`                       | Max retries                                 |
+| `fail2ban_sshd_bantime`       | `1h`                      | Ban duration                                |
+| `fail2ban_sshd_findtime`      | `{{ fail2ban_findtime }}` | Detection window                            |
+| `fail2ban_sshd_mode`          | `normal`                  | Filter mode: `normal`, `ddos`, `aggressive` |
+| `fail2ban_sshd_ddos_enabled`  | `false`                   | Enable SSH DDoS jail                        |
+| `fail2ban_sshd_ddos_maxretry` | `6`                       | DDoS max retries                            |
+| `fail2ban_sshd_ddos_findtime` | `{{ fail2ban_findtime }}` | DDoS detection window                       |
 
 ### Mail Server Jails
 
-| Variable                        | Default | Description              |
-|---------------------------------|---------|--------------------------|
-| `fail2ban_postfix_enabled`      | `false` | Enable Postfix jail      |
-| `fail2ban_postfix_sasl_enabled` | `false` | Enable Postfix SASL jail |
-| `fail2ban_postfix_rbl_enabled`  | `false` | Enable Postfix RBL jail  |
-| `fail2ban_dovecot_enabled`      | `false` | Enable Dovecot jail      |
-| `fail2ban_sogo_enabled`         | `false` | Enable SOGo jail         |
-| `fail2ban_roundcube_enabled`    | `false` | Enable Roundcube jail    |
+| Variable                         | Default                   | Description                   |
+|----------------------------------|---------------------------|-------------------------------|
+| `fail2ban_postfix_enabled`       | `false`                   | Enable Postfix jail           |
+| `fail2ban_postfix_findtime`      | `{{ fail2ban_findtime }}` | Postfix detection window      |
+| `fail2ban_postfix_sasl_enabled`  | `false`                   | Enable Postfix SASL jail      |
+| `fail2ban_postfix_sasl_findtime` | `{{ fail2ban_findtime }}` | Postfix SASL detection window |
+| `fail2ban_postfix_rbl_enabled`   | `false`                   | Enable Postfix RBL jail       |
+| `fail2ban_postfix_rbl_findtime`  | `{{ fail2ban_findtime }}` | Postfix RBL detection window  |
+| `fail2ban_dovecot_enabled`       | `false`                   | Enable Dovecot jail           |
+| `fail2ban_dovecot_findtime`      | `{{ fail2ban_findtime }}` | Dovecot detection window      |
+| `fail2ban_sogo_enabled`          | `false`                   | Enable SOGo jail              |
+| `fail2ban_roundcube_enabled`     | `false`                   | Enable Roundcube jail         |
+| `fail2ban_roundcube_findtime`    | `{{ fail2ban_findtime }}` | Roundcube detection window    |
 
 #### SOGo
 
@@ -132,6 +146,7 @@ overrides if needed.
 | `fail2ban_sogo_journalmatch` | `_SYSTEMD_UNIT=sogo.service` | Journal match (`systemd` backend)              |
 | `fail2ban_sogo_maxretry`     | `5`                          | Max retries                                    |
 | `fail2ban_sogo_bantime`      | `1h`                         | Ban duration                                   |
+| `fail2ban_sogo_findtime`     | `{{ fail2ban_findtime }}`    | Detection window                               |
 
 > **Warning:** the jail lets any client get an address of its choice banned.
 > SOGo writes the login name to its log without removing line breaks, so a
@@ -184,28 +199,36 @@ on another host keeps forwarding the requests of a banned client.
 
 ### Web Server Jails
 
-| Variable                             | Default | Description                   |
-|--------------------------------------|---------|-------------------------------|
-| `fail2ban_nginx_http_auth_enabled`   | `false` | Enable Nginx HTTP auth jail   |
-| `fail2ban_nginx_limit_req_enabled`   | `false` | Enable Nginx limit-req jail   |
-| `fail2ban_nginx_botsearch_enabled`   | `false` | Enable Nginx bot search jail  |
-| `fail2ban_nginx_forbidden_enabled`   | `false` | Enable Nginx forbidden jail   |
-| `fail2ban_nginx_bad_request_enabled` | `false` | Enable Nginx bad request jail |
-| `fail2ban_apache_auth_enabled`       | `false` | Enable Apache auth jail       |
-| `fail2ban_apache_badbots_enabled`    | `false` | Enable Apache bad bots jail   |
+| Variable                             | Default                   | Description                       |
+|--------------------------------------|---------------------------|-----------------------------------|
+| `fail2ban_nginx_http_auth_enabled`   | `false`                   | Enable Nginx HTTP auth jail       |
+| `fail2ban_nginx_http_auth_findtime`  | `{{ fail2ban_findtime }}` | Nginx HTTP auth detection window  |
+| `fail2ban_nginx_limit_req_enabled`   | `false`                   | Enable Nginx limit-req jail       |
+| `fail2ban_nginx_limit_req_findtime`  | `{{ fail2ban_findtime }}` | Nginx limit-req detection window  |
+| `fail2ban_nginx_botsearch_enabled`   | `false`                   | Enable Nginx bot search jail      |
+| `fail2ban_nginx_botsearch_findtime`  | `{{ fail2ban_findtime }}` | Nginx bot search detection window |
+| `fail2ban_nginx_forbidden_enabled`   | `false`                   | Enable Nginx forbidden jail       |
+| `fail2ban_nginx_bad_request_enabled` | `false`                   | Enable Nginx bad request jail     |
+| `fail2ban_apache_auth_enabled`       | `false`                   | Enable Apache auth jail           |
+| `fail2ban_apache_auth_findtime`      | `{{ fail2ban_findtime }}` | Apache auth detection window      |
+| `fail2ban_apache_badbots_enabled`    | `false`                   | Enable Apache bad bots jail       |
+| `fail2ban_apache_badbots_findtime`   | `{{ fail2ban_findtime }}` | Apache bad bots detection window  |
 
 ### Database Jails
 
-| Variable                      | Default | Description               |
-|-------------------------------|---------|---------------------------|
-| `fail2ban_mysqld_enabled`     | `false` | Enable MariaDB/MySQL jail |
-| `fail2ban_postgresql_enabled` | `false` | Enable PostgreSQL jail    |
+| Variable                       | Default                   | Description                    |
+|--------------------------------|---------------------------|--------------------------------|
+| `fail2ban_mysqld_enabled`      | `false`                   | Enable MariaDB/MySQL jail      |
+| `fail2ban_mysqld_findtime`     | `{{ fail2ban_findtime }}` | MariaDB/MySQL detection window |
+| `fail2ban_postgresql_enabled`  | `false`                   | Enable PostgreSQL jail         |
+| `fail2ban_postgresql_findtime` | `{{ fail2ban_findtime }}` | PostgreSQL detection window    |
 
 ### Monitoring Jails
 
-| Variable                   | Default | Description         |
-|----------------------------|---------|---------------------|
-| `fail2ban_grafana_enabled` | `false` | Enable Grafana jail |
+| Variable                    | Default                   | Description              |
+|-----------------------------|---------------------------|--------------------------|
+| `fail2ban_grafana_enabled`  | `false`                   | Enable Grafana jail      |
+| `fail2ban_grafana_findtime` | `{{ fail2ban_findtime }}` | Grafana detection window |
 
 ### Recidive (Repeat Offenders)
 
