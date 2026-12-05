@@ -16,6 +16,7 @@ __utils_monitor_nvtop: 'nvtop'
 #
 
 __utils_disk_duf: 'duf'
+__utils_disk_fdupes: 'fdupes'
 
 #
 # Secrets / Encryption

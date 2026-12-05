@@ -407,6 +407,35 @@
       failed_when: _utils_duf_bin.rc != 0
 
     #
+    # fdupes (all platforms; EL from EPEL)
+    #
+
+    - name: Verify | Check fdupes package installed
+      ansible.builtin.package:
+        name: fdupes
+        state: present
+      check_mode: true
+      register: _utils_fdupes_pkg
+      failed_when: _utils_fdupes_pkg.changed
+
+    - name: Verify | Find duplicates with fdupes
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          printf 'same\n' > "$d/a"
+          printf 'same\n' > "$d/b"
+          printf 'other\n' > "$d/c"
+          fdupes --quiet "$d"
+        executable: /bin/bash
+      register: _utils_fdupes_run
+      changed_when: false
+      failed_when: >-
+        _utils_fdupes_run.rc != 0
+        or (_utils_fdupes_run.stdout_lines | select | map('basename') | sort | list) != ['a', 'b']
+
+    #
     # age (all platforms)
     #
 

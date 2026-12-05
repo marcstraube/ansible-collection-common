@@ -15,6 +15,7 @@
           (utils_monitor_nvtop_enabled | bool)     | ternary(__utils_monitor_nvtop, ''),
           (utils_disk_dust_enabled | bool)         | ternary(__utils_disk_dust, ''),
           (utils_disk_duf_enabled | bool)          | ternary(__utils_disk_duf, ''),
+          (utils_disk_fdupes_enabled | bool)       | ternary(__utils_disk_fdupes, ''),
           (utils_secrets_age_enabled | bool)       | ternary(__utils_secrets_age, ''),
           (utils_secrets_sops_enabled | bool)      | ternary(__utils_secrets_sops, ''),
           (utils_net_dig_enabled | bool)           | ternary(__utils_net_dig, ''),

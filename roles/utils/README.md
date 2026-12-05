@@ -58,10 +58,11 @@ list with availability notes per OS.
 
 ### Disk Usage
 
-| Variable                  | Default | Description                              |
-|---------------------------|---------|------------------------------------------|
-| `utils_disk_dust_enabled` | `false` | du replacement as tree (Arch/Debian)     |
-| `utils_disk_duf_enabled`  | `false` | Colourised df replacement                |
+| Variable                    | Default | Description                                  |
+|-----------------------------|---------|----------------------------------------------|
+| `utils_disk_dust_enabled`   | `false` | du replacement as tree (Arch/Debian)         |
+| `utils_disk_duf_enabled`    | `false` | Colourised df replacement                    |
+| `utils_disk_fdupes_enabled` | `false` | Duplicate file finder (checksum + bytes)     |
 
 ### Secrets / Encryption
 
@@ -223,6 +224,7 @@ Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 - [nvtop](https://github.com/Syllo/nvtop) — GPU process monitor for AMD, Intel and NVIDIA
 - [dust](https://github.com/bootandy/dust) — `du` replacement showing disk usage as a tree
 - [duf](https://github.com/muesli/duf) — `df` replacement with colourised filesystem overview
+- [fdupes](https://github.com/adrianlopezroche/fdupes) — duplicate file finder
 - [age](https://github.com/FiloSottile/age) — simple file encryption tool
 - [sops](https://github.com/getsops/sops) — editor for encrypted YAML/JSON/ENV/INI files
 - [BIND tools](https://www.isc.org/bind/) — dig, nslookup, host
