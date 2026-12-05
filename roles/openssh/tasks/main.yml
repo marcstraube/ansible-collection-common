@@ -102,6 +102,34 @@
   tags:
     - always
 
+# The extra lines sit in the global part of sshd_config, before the Include
+# of sshd_config.d: a Match line would capture all settings after it.
+- name: Main | Validate openssh_server_extra_sshd_config has no Match line
+  ansible.builtin.assert:
+    that:
+      - openssh_server_extra_sshd_config | select('match', '(?i)\s*match(\s|$)') | list | length == 0
+    fail_msg: >-
+      openssh_server_extra_sshd_config takes global sshd_config lines only, a
+      Match line would apply to all settings after it; use
+      openssh_server_match_blocks for Match blocks
+  when: openssh_enabled | bool
+  tags:
+    - always
+
+# A string would be split into characters by the join in the template
+- name: Main | Validate openssh_server_accept_env is a list
+  ansible.builtin.assert:
+    that:
+      - openssh_server_accept_env is sequence
+      - openssh_server_accept_env is not string
+      - openssh_server_accept_env is not mapping
+    fail_msg: >-
+      openssh_server_accept_env must be a list of variable names or patterns,
+      e.g. ['LANG', 'LC_*'], got '{{ openssh_server_accept_env }}'
+  when: openssh_enabled | bool
+  tags:
+    - always
+
 # A listed choice without an entry in the OS vars has no package on this
 # distribution: empty package and program, a silent no-op.
 - name: Main | Resolve askpass package and program
