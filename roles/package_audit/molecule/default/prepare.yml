@@ -1,0 +1,118 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    #
+    # Mail Stub
+    #
+    # Stands in for mail(1) and an MTA: records the arguments and the body.
+    # /usr/local/bin comes first in the PATH of systemd services. Not below
+    # /tmp or /var/tmp, which the service sees as its private copies.
+
+    - name: Prepare | Deploy mail stub
+      ansible.builtin.copy:
+        dest: '/usr/local/bin/mail'
+        owner: root
+        group: root
+        mode: '0755'
+        content: |
+          #!/bin/sh
+          mkdir -p /var/lib/molecule-mail
+          printf '%s\n' "$@" > /var/lib/molecule-mail/args
+          cat > /var/lib/molecule-mail/body
+
+    #
+    # Webhook Listener
+    #
+    # Records path, headers and body of every POST in /var/lib/molecule-webhook
+    # and answers with the status code in the file 'status' (default 200).
+
+    - name: Prepare | Create webhook listener directory
+      ansible.builtin.file:
+        path: '/var/lib/molecule-webhook'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Prepare | Deploy webhook listener
+      ansible.builtin.copy:
+        dest: '/usr/local/bin/molecule-webhook.py'
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          import http.server
+          import json
+          import os
+
+          DIR = '/var/lib/molecule-webhook'
+
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                  with open(os.path.join(DIR, 'body'), 'wb') as f:
+                      f.write(body)
+                  with open(os.path.join(DIR, 'request.json'), 'w') as f:
+                      json.dump({'path': self.path, 'headers': dict(self.headers.items())}, f)
+                  try:
+                      with open(os.path.join(DIR, 'status')) as f:
+                          status = int(f.read().strip())
+                  except FileNotFoundError:
+                      status = 200
+                  self.send_response(status)
+                  self.send_header('Content-Length', '0')
+                  self.end_headers()
+
+
+          http.server.HTTPServer(('127.0.0.1', 8099), Handler).serve_forever()
+
+    - name: Prepare | Deploy webhook listener service
+      ansible.builtin.copy:
+        dest: '/etc/systemd/system/molecule-webhook.service'
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Molecule webhook listener
+
+          [Service]
+          ExecStart={{ ansible_facts['python']['executable'] }} /usr/local/bin/molecule-webhook.py
+
+    - name: Prepare | Start webhook listener
+      ansible.builtin.systemd_service:
+        name: 'molecule-webhook.service'
+        state: started
+        daemon_reload: true
+
+    - name: Prepare | Wait for webhook listener
+      ansible.builtin.wait_for:
+        host: '127.0.0.1'
+        port: 8099
+        timeout: 30

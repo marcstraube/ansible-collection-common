@@ -1,0 +1,28 @@
+---
+- name: Install | Package audit packages
+  ansible.builtin.package:
+    name: '{{ __package_audit_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+
+# debsecan recommends cron and an MTA (exim4 on a plain Debian); the role
+# installs neither, see the README
+- name: Install | debsecan without recommended packages (Debian)
+  ansible.builtin.apt:
+    name: '{{ __package_audit_debsecan_packages }}'
+    state: present
+    install_recommends: false
+  retries: 3
+  delay: 5
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Install | Webhook client
+  ansible.builtin.package:
+    name: '{{ __package_audit_webhook_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+  when:
+    - package_audit_webhook_enabled | bool
+    - __package_audit_webhook_packages | length > 0

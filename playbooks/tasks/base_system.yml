@@ -512,6 +512,15 @@
     - lynis
   when: lynis_enabled | bool
 
+- name: Base System | Import package_audit role
+  ansible.builtin.import_role:
+    name: marcstraube.common.package_audit
+  tags:
+    - base-system
+    - security
+    - package-audit
+  when: package_audit_enabled | bool
+
 - name: Base System | Import wazuh_agent role
   ansible.builtin.import_role:
     name: marcstraube.common.wazuh_agent

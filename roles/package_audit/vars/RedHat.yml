@@ -1,0 +1,15 @@
+---
+# Audit tool, selects the audit commands of package-audit.sh; dnf is part of
+# every installation
+__package_audit_tool: 'dnf'
+
+# Tool name in the reports
+__package_audit_tool_label: 'dnf updateinfo'
+
+__package_audit_packages:
+  - 'jq'
+
+# Webhook client: rpm requires the curl capability, so curl (or curl-minimal
+# on EL 9) is always installed; asking for 'curl' would conflict with
+# curl-minimal
+__package_audit_webhook_packages: []

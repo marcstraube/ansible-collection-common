@@ -1,0 +1,14 @@
+---
+# Audit tool, selects the audit commands of package-audit.sh
+__package_audit_tool: 'arch-audit'
+
+# Tool name in the reports
+__package_audit_tool_label: 'arch-audit'
+
+__package_audit_packages:
+  - 'arch-audit'
+  - 'jq'
+
+# Webhook client
+__package_audit_webhook_packages:
+  - 'curl'

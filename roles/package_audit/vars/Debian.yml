@@ -1,0 +1,20 @@
+---
+# Audit tool, selects the audit commands of package-audit.sh
+__package_audit_tool: 'debsecan'
+
+# Tool name in the reports
+__package_audit_tool_label: 'debsecan'
+
+__package_audit_packages:
+  - 'jq'
+
+# Installed without recommended packages (cron, an MTA)
+__package_audit_debsecan_packages:
+  - 'debsecan'
+
+# Webhook client
+__package_audit_webhook_packages:
+  - 'curl'
+
+# Configuration of the cron job the debsecan package installs
+__package_audit_debsecan_config_file: '/etc/default/debsecan'

@@ -1,0 +1,51 @@
+{{ ansible_managed | default('Ansible managed') | comment }}
+#
+# Package vulnerability audit, started by package-audit.timer
+#
+
+[Unit]
+Description=Package Vulnerability Audit
+Wants=network-online.target
+After=network-online.target
+{% if package_audit_retry_attempts | int > 0 %}
+# The first start and all retries fall into this interval; the next start
+# in it is refused, which ends the retries of a persistent failure
+StartLimitIntervalSec={{ __package_audit_start_limit_interval_minutes | int }}min
+StartLimitBurst={{ __package_audit_start_limit_burst | int }}
+{% endif %}
+
+[Service]
+Type=oneshot
+# Proxy and webhook settings (root only, may carry credentials)
+EnvironmentFile={{ __package_audit_env_file }}
+ExecStart={{ __package_audit_script }}
+TimeoutStartSec={{ package_audit_run_timeout_minutes | int }}min
+{% if package_audit_retry_attempts | int > 0 %}
+# Retry a failed audit (exit code 1, 70); a failed delivery (exit code 2)
+# wrote its report already and is not retried
+Restart=on-failure
+RestartSec={{ package_audit_retry_delay_minutes | int }}min
+RestartPreventExitStatus=2
+{% endif %}
+UMask=0027
+StandardOutput=journal
+StandardError=journal
+
+# Scheduling priority
+Nice=19
+IOSchedulingClass=idle
+
+# Security hardening
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
