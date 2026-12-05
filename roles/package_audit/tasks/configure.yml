@@ -1,0 +1,54 @@
+---
+- name: Configure | Create package audit configuration directory
+  ansible.builtin.file:
+    path: '{{ __package_audit_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# Holds the proxy and webhook settings, which may carry credentials; the
+# service reads it through EnvironmentFile=, so nothing of it shows in the
+# unit or the script
+- name: Configure | Deploy package audit environment file
+  ansible.builtin.template:
+    src: package-audit.env.j2
+    dest: '{{ __package_audit_env_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+- name: Configure | Create package audit report directory
+  ansible.builtin.file:
+    path: '{{ package_audit_report_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Configure | Deploy package audit script
+  ansible.builtin.template:
+    src: package-audit.sh.j2
+    dest: '{{ __package_audit_script }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+# The debsecan package runs 'debsecan --cron' hourly and mails a daily report
+# to root while REPORT=true (package default); the timer of this role replaces
+# it. The package keeps changes to this file on upgrades.
+- name: Configure | Check if debsecan configuration exists
+  ansible.builtin.stat:
+    path: '{{ __package_audit_debsecan_config_file }}'
+  register: __package_audit_debsecan_config
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Configure | Disable debsecan cron reports
+  ansible.builtin.lineinfile:
+    path: '{{ __package_audit_debsecan_config_file }}'
+    regexp: '^REPORT='
+    line: 'REPORT=false'
+  when:
+    - ansible_facts['os_family'] == 'Debian'
+    - __package_audit_debsecan_config.stat.exists | default(false)

@@ -1,0 +1,93 @@
+---
+driver:
+  name: podman
+platforms:
+  - name: package-audit-archlinux
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: package-audit-debian-trixie
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: package-audit-rocky-9
+    image: docker.io/geerlingguy/docker-rockylinux9-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: package-audit-rocky-10
+    image: docker.io/geerlingguy/docker-rockylinux10-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+  inventory:
+    host_vars:
+      package-audit-archlinux:
+        ansible_python_interpreter: /usr/bin/python
+      package-audit-debian-trixie:
+        ansible_python_interpreter: /usr/bin/python3
+      package-audit-rocky-9:
+        ansible_python_interpreter: /usr/bin/python3
+      package-audit-rocky-10:
+        ansible_python_interpreter: /usr/bin/python3
+    group_vars:
+      all:
+        # Centralized test configuration, shared by converge and the role
+        # runs in verify
+        package_audit_enabled: true
+        package_audit_timer_enabled: true
+        package_audit_email_enabled: true
+        package_audit_email_to: 'audit@example.com'
+        package_audit_webhook_enabled: true
+        # Local listener of prepare.yml; the query stands for a secret in
+        # the URL
+        package_audit_webhook_url: 'http://127.0.0.1:8099/hook?token=url-secret'
+        # Quote, dollar and backslash test the quoting of the environment
+        # file and of the curl configuration (two dollar signs are one literal
+        # dollar sign for molecule, which expands environment variables in
+        # this file)
+        package_audit_webhook_authorization: 'Bearer t0k"en$$HOME\x'  # pragma: allowlist secret
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    # Run the role once in check mode against the converged instance
+    - check
+    - verify
+    - destroy

@@ -1,0 +1,98 @@
+---
+#
+# Role Control
+#
+
+# Enable the package_audit role
+package_audit_enabled: false
+
+#
+# Audit
+#
+# Tool per platform: arch-audit (Arch Linux), debsecan (Debian),
+# dnf updateinfo (EL)
+
+# List only issues with a fix in the repositories (arch-audit --upgradable,
+# debsecan --only-fixed). EL lists only such issues anyway.
+package_audit_only_fixed: false
+
+# Debian suite (code name) for debsecan --suite; empty = the release of the
+# host (ansible_facts['distribution_release'], e.g. 'trixie')
+package_audit_debsecan_suite: ''
+
+# HTTP(S) proxy for the vulnerability data of the tool (arch-audit and
+# debsecan download it, dnf fetches the repository metadata), e.g.
+# 'http://proxy.example.com:3128'. Empty (default) = direct access.
+# Written to the root-only environment file of the service.
+package_audit_proxy: ''
+
+#
+# Reports
+#
+
+# Directory for the text and JSON report of every run; at least three
+# levels and outside the system trees (/etc, /usr, ...). The role makes it
+# root-owned with mode 0750, so it must be a directory of its own.
+package_audit_report_dir: '/var/log/package_audit'
+
+# Report retention in days
+package_audit_report_retention_days: 90
+
+#
+# Scheduled Audits
+#
+
+# Enable systemd timer for scheduled audits
+package_audit_timer_enabled: true
+
+# Timer schedule (systemd OnCalendar format)
+package_audit_timer_oncalendar: 'daily'
+
+# Randomized delay for timer (to avoid load spikes on multiple hosts)
+package_audit_timer_randomized_delay: '1h'
+
+# Retries of a failed audit (e.g. a catch-up run right after boot, before the
+# network is up); 0 = no retry. A failed delivery is not retried.
+package_audit_retry_attempts: 3
+
+# Minutes between the retries
+package_audit_retry_delay_minutes: 15
+
+# Minutes after which systemd stops a hanging audit run (counts as failed)
+package_audit_run_timeout_minutes: 30
+
+#
+# Delivery
+#
+
+# Deliver (mail, webhook) only when the report lists at least one issue;
+# false delivers every report, so a missing report shows a failed run. A
+# failed audit always sends a failure notice.
+package_audit_deliver_on_issues_only: false
+
+# Email
+
+# Enable email delivery of the text report (requires mail command and working
+# MTA)
+package_audit_email_enabled: false
+
+# Email recipient
+package_audit_email_to: 'root@localhost'
+
+# Subject prefix, followed by ': <count> issue(s) on <host>'
+package_audit_email_subject: '[package_audit] Package Vulnerability Report'
+
+# Webhook
+
+# Enable delivery of the JSON report as POST body to a webhook
+package_audit_webhook_enabled: false
+
+# Webhook URL (http or https); chat webhooks often carry their secret in the
+# URL, so it is written to the root-only environment file, not to the unit
+package_audit_webhook_url: ''
+
+# Value of the Authorization header (e.g. 'Bearer <token>'); empty = no header
+package_audit_webhook_authorization: '{{ vault_package_audit_webhook_authorization | default("") }}'
+
+# HTTP(S) proxy for the webhook request; empty (default) = direct access
+package_audit_webhook_proxy: ''

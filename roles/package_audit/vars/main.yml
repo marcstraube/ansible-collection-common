@@ -1,0 +1,32 @@
+---
+__package_audit_script: '/usr/local/bin/package-audit.sh'
+__package_audit_service_name: 'package-audit.service'
+__package_audit_timer_name: 'package-audit.timer'
+__package_audit_config_dir: '/etc/package_audit'
+__package_audit_env_file: '/etc/package_audit/package-audit.env'
+
+# First path levels the report directory may not be below: system trees, and
+# /home and /root, which ProtectHome=true hides from the service
+__package_audit_report_dir_denied:
+  - 'bin'
+  - 'boot'
+  - 'dev'
+  - 'etc'
+  - 'lib'
+  - 'lib64'
+  - 'home'
+  - 'proc'
+  - 'root'
+  - 'run'
+  - 'sbin'
+  - 'sys'
+  - 'usr'
+
+# Start limit of the service: the first start and every retry, each with its
+# delay and up to the run timeout, plus one more such slot as margin for
+# stopping a timed-out run. The start after the last retry falls inside it
+# and is refused (start-limit-hit), so a persistent failure ends there.
+__package_audit_start_limit_burst: '{{ package_audit_retry_attempts | int + 1 }}'
+__package_audit_start_limit_interval_minutes: >-
+  {{ (package_audit_retry_attempts | int + 2)
+     * (package_audit_retry_delay_minutes | int + package_audit_run_timeout_minutes | int) }}

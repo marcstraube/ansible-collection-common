@@ -1,0 +1,674 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_tools:
+      Archlinux: 'arch-audit'
+      Debian: 'debsecan'
+      RedHat: 'dnf updateinfo'
+    __verify_report_dir: '{{ package_audit_report_dir | default("/var/log/package_audit") }}'
+
+  tasks:
+    #
+    # Load Role Variables
+    #
+
+    - name: Verify | Load shared role variables
+      ansible.builtin.include_vars:
+        file: '../../vars/main.yml'
+
+    - name: Verify | Load OS-specific variables
+      ansible.builtin.include_vars: '{{ item }}'
+      with_first_found:
+        - files:
+            - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+            - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+            - '{{ ansible_facts["distribution"] }}.yml'
+            - '{{ ansible_facts["os_family"] }}.yml'
+          paths:
+            - '../../vars'
+
+    #
+    # Packages
+    #
+
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert audit packages are installed
+      ansible.builtin.assert:
+        that:
+          - __verify_packages | difference(ansible_facts.packages.keys() | list) | length == 0
+        fail_msg: >-
+          Missing packages:
+          {{ __verify_packages | difference(ansible_facts.packages.keys() | list) | join(', ') }}
+        quiet: true
+      vars:
+        __verify_packages: >-
+          {{ __package_audit_packages + __package_audit_webhook_packages
+             + __package_audit_debsecan_packages | default([]) }}
+
+    # debsecan recommends cron and an MTA; the role installs it without them
+    - name: Verify | Assert no MTA or cron came with debsecan (Debian)
+      ansible.builtin.assert:
+        that:
+          - __verify_unwanted | intersect(ansible_facts.packages.keys() | list) | length == 0
+        fail_msg: >-
+          Installed although not wanted:
+          {{ __verify_unwanted | intersect(ansible_facts.packages.keys() | list) | join(', ') }}
+        quiet: true
+      vars:
+        __verify_unwanted: ['exim4-base', 'exim4-daemon-light', 'bsd-mailx', 'cron']
+      when: ansible_facts['os_family'] == 'Debian'
+
+    #
+    # Environment File and Secrets
+    #
+
+    - name: Verify | Stat configuration directory and environment file
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ __package_audit_config_dir }}'
+        - '{{ __package_audit_env_file }}'
+      register: __verify_config_stat
+
+    - name: Verify | Assert configuration directory and environment file are root only
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == ('0700' if item.stat.isdir else '0600')
+        fail_msg: >-
+          {{ item.item }}: expected root:root
+          {{ '0700' if item.stat.isdir | default(false) else '0600' }}, got
+          {{ item.stat.pw_name | default('-') }}:{{ item.stat.gr_name | default('-') }}
+          {{ item.stat.mode | default('missing') }}
+        quiet: true
+      loop: '{{ __verify_config_stat.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Read environment file
+      ansible.builtin.slurp:
+        src: '{{ __package_audit_env_file }}'
+      register: __verify_env_file
+
+    # systemd unquotes \" and \\ in double-quoted values
+    - name: Verify | Assert environment file holds the escaped webhook settings
+      ansible.builtin.assert:
+        that:
+          - >-
+            'PACKAGE_AUDIT_WEBHOOK_URL="http://127.0.0.1:8099/hook?token=url-secret"'
+            in __verify_env_file.content | b64decode
+          - >-
+            'PACKAGE_AUDIT_WEBHOOK_AUTHORIZATION="Bearer t0k\\"en$HOME\\\\x"'
+            in __verify_env_file.content | b64decode
+          - "'PACKAGE_AUDIT_PROXY' not in __verify_env_file.content | b64decode"
+          - "'PACKAGE_AUDIT_WEBHOOK_PROXY' not in __verify_env_file.content | b64decode"
+        fail_msg: "{{ __verify_env_file.content | b64decode }}"
+        quiet: true
+
+    - name: Verify | Read unit files and script
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '/etc/systemd/system/{{ __package_audit_service_name }}'
+        - '/etc/systemd/system/{{ __package_audit_timer_name }}'
+        - '{{ __package_audit_script }}'
+      register: __verify_world_readable
+
+    - name: Verify | Assert no secret in the world-readable files
+      ansible.builtin.assert:
+        that:
+          - "'url-secret' not in item.content | b64decode"
+          - "'t0k' not in item.content | b64decode"
+        fail_msg: '{{ item.item }} contains the webhook URL or authorization'
+        quiet: true
+      loop: '{{ __verify_world_readable.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Assert service reads the environment file
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('EnvironmentFile=' ~ __package_audit_env_file)
+            in (__verify_world_readable.results[0].content | b64decode).splitlines()
+        quiet: true
+
+    #
+    # Timer
+    #
+
+    - name: Verify | Get timer state
+      ansible.builtin.systemd_service:
+        name: '{{ __package_audit_timer_name }}'
+      register: __verify_timer
+
+    - name: Verify | Assert timer is enabled and active
+      ansible.builtin.assert:
+        that:
+          - __verify_timer.status.UnitFileState == 'enabled'
+          - __verify_timer.status.ActiveState == 'active'
+        fail_msg: >-
+          UnitFileState={{ __verify_timer.status.UnitFileState }},
+          ActiveState={{ __verify_timer.status.ActiveState }}
+        quiet: true
+
+    #
+    # Debian Cron Job
+    #
+
+    - name: Verify | Read debsecan configuration (Debian)
+      ansible.builtin.slurp:
+        src: '/etc/default/debsecan'
+      register: __verify_debsecan_config
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Verify | Assert debsecan cron reports are disabled (Debian)
+      ansible.builtin.assert:
+        that:
+          - "'REPORT=false' in (__verify_debsecan_config.content | b64decode).splitlines()"
+          - "'REPORT=true' not in (__verify_debsecan_config.content | b64decode).splitlines()"
+        quiet: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    #
+    # Service Run
+    #
+
+    - name: Verify | Run package audit service
+      ansible.builtin.systemd_service:
+        name: '{{ __package_audit_service_name }}'
+        state: started
+      # Asserted below with the unit state
+      failed_when: false
+
+    - name: Verify | Get package audit service state after the run
+      ansible.builtin.systemd_service:
+        name: '{{ __package_audit_service_name }}'
+      register: __verify_run
+
+    - name: Verify | Read journal of the run
+      ansible.builtin.command:
+        cmd: 'journalctl -u {{ __package_audit_service_name }} --no-pager -n 30'
+      register: __verify_journal
+      changed_when: false
+
+    - name: Verify | Assert service run succeeded
+      ansible.builtin.assert:
+        that:
+          - __verify_run.status.Result == 'success'
+          - __verify_run.status.ExecMainStatus | int == 0
+        fail_msg: >-
+          Result={{ __verify_run.status.Result }},
+          ExecMainStatus={{ __verify_run.status.ExecMainStatus }}:
+          {{ __verify_journal.stdout }}
+        quiet: true
+
+    - name: Verify | Stat report directory
+      ansible.builtin.stat:
+        path: '{{ __verify_report_dir }}'
+      register: __verify_report_dir_stat
+
+    - name: Verify | Assert report directory is root:root 0750
+      ansible.builtin.assert:
+        that:
+          - __verify_report_dir_stat.stat.isdir
+          - __verify_report_dir_stat.stat.pw_name == 'root'
+          - __verify_report_dir_stat.stat.gr_name == 'root'
+          - __verify_report_dir_stat.stat.mode == '0750'
+        quiet: true
+
+    - name: Verify | Find reports
+      ansible.builtin.find:
+        paths: '{{ __verify_report_dir }}'
+        patterns: 'package-audit-*.txt,package-audit-*.json'
+      register: __verify_reports
+
+    - name: Verify | Assert one text and one JSON report, root:root 0640
+      ansible.builtin.assert:
+        that:
+          - __verify_reports.files | map(attribute='path') | select('search', '[.]txt$') | list | length == 1
+          - __verify_reports.files | map(attribute='path') | select('search', '[.]json$') | list | length == 1
+          - __verify_reports.files | map(attribute='mode') | unique == ['0640']
+          - __verify_reports.files | map(attribute='pw_name') | unique == ['root']
+        fail_msg: "{{ __verify_reports.files | map(attribute='path') | list | to_json }}"
+        quiet: true
+
+    - name: Verify | Read reports
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - "{{ __verify_reports.files | map(attribute='path') | select('search', '[.]json$') | first }}"
+        - "{{ __verify_reports.files | map(attribute='path') | select('search', '[.]txt$') | first }}"
+      register: __verify_report_content
+
+    - name: Verify | Parse JSON report
+      ansible.builtin.set_fact:
+        __verify_report: '{{ __verify_report_content.results[0].content | b64decode | from_json }}'
+        __verify_report_b64: '{{ __verify_report_content.results[0].content }}'
+        __verify_text: '{{ __verify_report_content.results[1].content | b64decode }}'
+
+    - name: Verify | Assert JSON report structure
+      ansible.builtin.assert:
+        that:
+          - __verify_report.host == ansible_facts['nodename']
+          - __verify_report.tool == __verify_tools[ansible_facts['os_family']]
+          - __verify_report.status == 'ok'
+          - __verify_report.scope | length > 0
+          - __verify_report.date is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T')
+          - __verify_report.count == __verify_report.issues | length
+          - __verify_report.issues | rejectattr('id', 'string') | list | length == 0
+          - __verify_report.issues | rejectattr('packages', 'sequence') | list | length == 0
+          - __verify_report.issues | selectattr('packages', 'equalto', []) | list | length == 0
+          - __verify_report.issues | rejectattr('fixed', 'boolean') | list | length == 0
+          - __verify_report.issues | rejectattr('cves', 'sequence') | list | length == 0
+          - __verify_report.issues | rejectattr('severity', 'defined') | list | length == 0
+        fail_msg: "{{ __verify_report | to_json | truncate(2000) }}"
+        quiet: true
+
+    # EL lists only advisories with an update
+    - name: Verify | Assert EL issues are all fixed
+      ansible.builtin.assert:
+        that:
+          - __verify_report.issues | rejectattr('fixed') | list | length == 0
+        quiet: true
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify | Assert text report matches the JSON report
+      ansible.builtin.assert:
+        that:
+          - __verify_text.splitlines()[0] == 'Package vulnerability report for ' ~ __verify_report.host
+          - "('Issues: ' ~ __verify_report.count) in __verify_text.splitlines()"
+          - __verify_text.splitlines() | length == __verify_report.count + 6
+        fail_msg: "{{ __verify_text | truncate(2000) }}"
+        quiet: true
+
+    #
+    # Delivery
+    #
+
+    - name: Verify | Read mail stub and webhook listener records
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '/var/lib/molecule-mail/args'
+        - '/var/lib/molecule-mail/body'
+        - '/var/lib/molecule-webhook/body'
+        - '/var/lib/molecule-webhook/request.json'
+      register: __verify_delivery
+
+    - name: Verify | Assert mail with subject, recipient and text report
+      ansible.builtin.assert:
+        that:
+          - >-
+            (__verify_delivery.results[0].content | b64decode).splitlines()
+            == ['-s', '[package_audit] Package Vulnerability Report: '
+                ~ __verify_report.count ~ ' issue(s) on ' ~ __verify_report.host,
+                'audit@example.com']
+          - __verify_delivery.results[1].content == __verify_report_content.results[1].content
+        fail_msg: "{{ __verify_delivery.results[0].content | b64decode }}"
+        quiet: true
+
+    - name: Verify | Parse webhook request
+      ansible.builtin.set_fact:
+        __verify_request: '{{ __verify_delivery.results[3].content | b64decode | from_json }}'
+
+    - name: Verify | Assert webhook received the JSON report with the authorization
+      ansible.builtin.assert:
+        that:
+          - __verify_delivery.results[2].content == __verify_report_b64
+          - __verify_request.path == '/hook?token=url-secret'
+          - __verify_request.headers['Authorization'] == 'Bearer t0k"en$HOME\\x'
+          - __verify_request.headers['Content-Type'] == 'application/json'
+        fail_msg: "{{ __verify_request | to_json }}"
+        quiet: true
+
+    #
+    # Failed Webhook Delivery
+    #
+
+    - name: Verify | Failed webhook delivery
+      block:
+        - name: Verify | Let the webhook listener answer 500
+          ansible.builtin.copy:
+            content: "500\n"
+            dest: '/var/lib/molecule-webhook/status'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Verify | Run package audit service against the failing webhook
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+            state: started
+          # Asserted below with the unit state
+          failed_when: false
+
+        - name: Verify | Get package audit service state after the failed delivery
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+          register: __verify_failed_webhook
+
+        - name: Verify | Find reports after the failed delivery
+          ansible.builtin.find:
+            paths: '{{ __verify_report_dir }}'
+            patterns: 'package-audit-*.json'
+          register: __verify_reports_after_webhook
+
+        - name: Verify | Assert unit failed with exit code 2 and the report was written
+          ansible.builtin.assert:
+            that:
+              - __verify_failed_webhook.status.Result == 'exit-code'
+              - __verify_failed_webhook.status.ActiveState == 'failed'
+              - __verify_failed_webhook.status.ExecMainStatus | int == 2
+              - __verify_reports_after_webhook.matched == 2
+            fail_msg: >-
+              Result={{ __verify_failed_webhook.status.Result }},
+              ExecMainStatus={{ __verify_failed_webhook.status.ExecMainStatus }},
+              {{ __verify_reports_after_webhook.matched }} JSON reports
+            quiet: true
+
+      always:
+        - name: Verify | Let the webhook listener answer 200 again
+          ansible.builtin.file:
+            path: '/var/lib/molecule-webhook/status'
+            state: absent
+
+        - name: Verify | Reset failed state after the webhook test
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - reset-failed
+              - '{{ __package_audit_service_name }}'
+          changed_when: false
+          failed_when: false
+
+    #
+    # Proxy and Failed Audit
+    #
+    # A proxy that refuses connections makes the download of every tool fail:
+    # this shows that the proxy reaches the tool and that a failed audit fails
+    # the unit without a report.
+
+    - name: Verify | Failed audit through an unreachable proxy
+      block:
+        - name: Verify | Apply role with an unreachable proxy
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            package_audit_proxy: 'http://127.0.0.1:9'
+
+        - name: Verify | Read environment file with proxy
+          ansible.builtin.slurp:
+            src: '{{ __package_audit_env_file }}'
+          register: __verify_env_proxy
+
+        - name: Verify | Assert environment file holds the proxy
+          ansible.builtin.assert:
+            that:
+              - >-
+                'PACKAGE_AUDIT_PROXY="http://127.0.0.1:9"'
+                in (__verify_env_proxy.content | b64decode).splitlines()
+            quiet: true
+
+        - name: Verify | Remove earlier mail and webhook records
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop:
+            - '/var/lib/molecule-mail/args'
+            - '/var/lib/molecule-mail/body'
+            - '/var/lib/molecule-webhook/body'
+            - '/var/lib/molecule-webhook/request.json'
+
+        - name: Verify | Run package audit service through the proxy
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+            state: started
+          # Asserted below with the unit state
+          failed_when: false
+
+        - name: Verify | Get package audit service state after the failed audit
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+          register: __verify_failed_audit
+
+        - name: Verify | Find reports after the failed audit
+          ansible.builtin.find:
+            paths: '{{ __verify_report_dir }}'
+            patterns: 'package-audit-*.txt,package-audit-*.json'
+          register: __verify_reports_after_audit
+
+        - name: Verify | Assert unit failed with exit code 1 and wrote no report
+          ansible.builtin.assert:
+            that:
+              - __verify_failed_audit.status.Result == 'exit-code'
+              - __verify_failed_audit.status.ExecMainStatus | int == 1
+              - __verify_reports_after_audit.matched == 4
+            fail_msg: >-
+              Result={{ __verify_failed_audit.status.Result }},
+              ExecMainStatus={{ __verify_failed_audit.status.ExecMainStatus }},
+              {{ __verify_reports_after_audit.matched }} reports
+            quiet: true
+
+        # Restart=on-failure schedules the retry (RestartSec, 15 minutes)
+        - name: Verify | Assert the failed audit waits for its retry
+          ansible.builtin.assert:
+            that:
+              - __verify_failed_audit.status.ActiveState == 'activating'
+              - __verify_failed_audit.status.SubState == 'auto-restart'
+            fail_msg: >-
+              ActiveState={{ __verify_failed_audit.status.ActiveState }},
+              SubState={{ __verify_failed_audit.status.SubState }}
+            quiet: true
+
+        - name: Verify | Read failure notices
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - '/var/lib/molecule-mail/args'
+            - '/var/lib/molecule-mail/body'
+            - '/var/lib/molecule-webhook/body'
+          register: __verify_notice
+
+        - name: Verify | Assert failure notice by mail and webhook
+          ansible.builtin.assert:
+            that:
+              - >-
+                (__verify_notice.results[0].content | b64decode).splitlines()
+                == ['-s', '[package_audit] Package Vulnerability Report: audit FAILED on '
+                    ~ ansible_facts['nodename'], 'audit@example.com']
+              - "'Reason: ' in (__verify_notice.results[1].content | b64decode)"
+              - __verify_notice_json.status == 'failed'
+              - __verify_notice_json.host == ansible_facts['nodename']
+              - __verify_notice_json.tool == __verify_tools[ansible_facts['os_family']]
+              - __verify_notice_json.reason is search('failed')
+            fail_msg: >-
+              {{ __verify_notice.results[0].content | b64decode }}
+              {{ __verify_notice.results[2].content | b64decode }}
+            quiet: true
+          vars:
+            __verify_notice_json: '{{ __verify_notice.results[2].content | b64decode | from_json }}'
+
+        # The start limit of the role ends the retries of a persistent
+        # failure; a drop-in shortens only RestartSec for the test
+        - name: Verify | Stop package audit service before the retry test
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+            state: stopped
+
+        - name: Verify | Reset failed state before the retry test
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - reset-failed
+              - '{{ __package_audit_service_name }}'
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Create the drop-in directory
+          ansible.builtin.file:
+            path: '/etc/systemd/system/{{ __package_audit_service_name }}.d'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Verify | Shorten the retry delay
+          ansible.builtin.copy:
+            dest: '/etc/systemd/system/{{ __package_audit_service_name }}.d/molecule-retry.conf'
+            content: |
+              [Service]
+              RestartSec=2s
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Verify | Read the start time of the retry test
+          ansible.builtin.command:
+            cmd: date +%s
+          register: __verify_retry_since
+          changed_when: false
+
+        - name: Verify | Start package audit service with retries
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+            state: started
+            daemon_reload: true
+            no_block: true
+
+        - name: Verify | Wait for the retries to end
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+          register: __verify_retried
+          until: __verify_retried.status.ActiveState == 'failed'
+          retries: 60
+          delay: 2
+
+        - name: Verify | Read the journal of the retry test
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --unit={{ __package_audit_service_name }}
+              - --since=@{{ __verify_retry_since.stdout }}
+              - --output=cat
+              - --no-pager
+          register: __verify_retry_journal
+          changed_when: false
+
+        # First start plus package_audit_retry_attempts (3) retries; the next
+        # start is refused. systemd keeps Result=exit-code of the last run.
+        - name: Verify | Assert the start limit ended the retries
+          ansible.builtin.assert:
+            that:
+              - __verify_runs | length == 4
+              - "'Start request repeated too quickly.' in __verify_retry_journal.stdout"
+              - __verify_retried.status.SubState == 'failed'
+            fail_msg: >-
+              {{ __verify_runs | length }} runs,
+              SubState={{ __verify_retried.status.SubState }}:
+              {{ __verify_retry_journal.stdout }}
+            quiet: true
+          vars:
+            __verify_runs: >-
+              {{ __verify_retry_journal.stdout_lines | select('match', 'Starting package audit at') | list }}
+
+      always:
+        # Cancels a pending retry
+        - name: Verify | Stop package audit service
+          ansible.builtin.systemd_service:
+            name: '{{ __package_audit_service_name }}'
+            state: stopped
+
+        - name: Verify | Remove the retry drop-in
+          ansible.builtin.file:
+            path: '/etc/systemd/system/{{ __package_audit_service_name }}.d'
+            state: absent
+
+        - name: Verify | Reload systemd after removing the drop-in
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Verify | Apply role without proxy again
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+
+        - name: Verify | Reset failed state after the proxy test
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - reset-failed
+              - '{{ __package_audit_service_name }}'
+          changed_when: false
+          failed_when: false
+
+    #
+    # Input Validation
+    #
+
+    - name: Verify | Rejected report directory, a two-level directory
+      block:
+        - name: Verify | Apply role with a two-level directory as report directory
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            package_audit_report_dir: '/var/log'
+
+        - name: Verify | Fail when a two-level directory was accepted
+          ansible.builtin.fail:
+            msg: '/var/log was accepted as report directory'
+
+      rescue:
+        - name: Verify | Assert the report directory check rejected a two-level directory
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('at least three levels')
+            fail_msg: '{{ ansible_failed_result.msg | default("") }}'
+            quiet: true
+
+    - name: Verify | Rejected report directory, a directory below /etc
+      block:
+        - name: Verify | Apply role with a directory below /etc as report directory
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            package_audit_report_dir: '/etc/package_audit/reports'
+
+        - name: Verify | Fail when a directory below /etc was accepted
+          ansible.builtin.fail:
+            msg: '/etc/package_audit/reports was accepted as report directory'
+
+      rescue:
+        - name: Verify | Assert the report directory check rejected a directory below /etc
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('at least three levels')
+            fail_msg: '{{ ansible_failed_result.msg | default("") }}'
+            quiet: true
+
+    - name: Verify | Rejected report directory, a directory below /home
+      block:
+        - name: Verify | Apply role with a directory below /home as report directory
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            package_audit_report_dir: '/home/audit/reports'
+
+        - name: Verify | Fail when a directory below /home was accepted
+          ansible.builtin.fail:
+            msg: '/home/audit/reports was accepted as report directory'
+
+      rescue:
+        - name: Verify | Assert the report directory check rejected a directory below /home
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('ProtectHome')
+            fail_msg: '{{ ansible_failed_result.msg | default("") }}'
+            quiet: true
