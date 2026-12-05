@@ -2,7 +2,10 @@
 case "$(id -un)" in
 {% for user in __users_environment_list %}
   {{ user.name | quote }})
-{% for name, value in user.environment.items() %}
+{% if user.umask is defined %}
+    umask {{ user.umask }}
+{% endif %}
+{% for name, value in (user.environment | default({}, true)).items() %}
     export {{ name }}={{ value | string | quote }}
 {% endfor %}
     ;;

@@ -13,7 +13,7 @@ Manage system users, groups, SSH authorized keys, and profile images.
 - Password auto-hashing (plaintext, pre-hashed, or locked)
 - Random password generation with optional file storage
 - Profile images via AccountsService with optional `~/.face` symlink
-- Per-user login shell environment variables in `/etc/profile.d`
+- Per-user login shell environment variables and umask in `/etc/profile.d`
 - `~/.cache` as a BTRFS subvolume on BTRFS homes, kept out of home snapshots
 - Exclusive mode: remove unlisted users (with keep-list safety)
 
@@ -184,6 +184,7 @@ Each entry in `users_list` supports:
       dest: 'id_agent'               # ~/.ssh/id_agent.pub, no private key file
   environment:               # Login shell variables for this user only
     HTTP_PROXY: 'http://proxy.example.com:3128'
+  umask: '0027'              # Login shell umask for this user only
   profile_image: ''          # Path to image file
   state: 'present'           # present, absent
 ```
@@ -255,16 +256,18 @@ the next run sets the configured shell.
 `environment` sets variables for one user's login shells. The role writes all
 entries into a single `/etc/profile.d/users-environment.sh`, which selects the
 block for the current user with `case "$(id -un)"`; files in the users' home
-directories stay untouched. The file is removed when no present user has
-`environment`.
+directories stay untouched. The file also carries the per-user
+[`umask`](#umask) and is removed when no present user has `environment` or
+`umask`.
 
 - Names are used as given and must be valid shell variable names; values are
   shell-quoted.
 - `/etc/profile.d` loads alphabetically, so these values override the
   system-wide `base_environment` of the `base` role (`base-environment.sh`).
-- Login shells that read `/etc/profile.d` (bash, sh, zsh through its system
-  profile) see the variables, including `sudo -iu <user>` and `su - <user>`.
-  fish and systemd services do not.
+- Login shells that read `/etc/profile.d` see the variables, including
+  `sudo -iu <user>` and `su - <user>`: bash and sh on all platforms, zsh where
+  its system `zprofile` sources `/etc/profile` (Arch Linux, EL). Debian's zsh
+  does not, and neither do fish and systemd services.
 
 Example: an HTTP proxy for a deployment user only, while other accounts keep no
 outbound access. Set both spellings, since tools differ in which one they read:
@@ -278,6 +281,61 @@ users_list:
       HTTP_PROXY: 'http://proxy.example.com:3128'
       HTTPS_PROXY: 'http://proxy.example.com:3128'
 ```
+
+### Umask
+
+`umask` sets the file mode creation mask for one user's login shells, for
+example for a deployment user whose files a web server reads through a shared
+group while every other account keeps the strict default. The value is a
+quoted octal string with three or four digits (`'0027'` or `'027'`); an
+unquoted `0027` is an integer to YAML and fails the run, as does any other
+value. The role writes `umask <value>` into the user's block of
+`/etc/profile.d/users-environment.sh`, next to `environment`, and the file is
+removed when no present user has `environment` or `umask`.
+
+```yaml
+users_list:
+  - name: 'deploy'
+    groups: ['webapp']       # group the web server reads through
+    umask: '0027'            # new files 0640, new directories 0750
+```
+
+Non-interactive deploys do not get this umask: `rsync`, `scp` and
+`ssh <host> <command>`, CI jobs, and Ansible `become_user` without a login
+shell. Use the tool's own setting there instead, such as `rsync --chmod`, the
+service's `UMask=`, or a `umask=` entry in the user's GECOS field, which
+`pam_umask` applies where the session stack loads it (see below).
+
+The value is not limited to masks stricter than the host default. Anything
+weaker than the default of
+[`marcstraube.common.pam_hardening`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/pam_hardening/README.md),
+above all a last digit of `0` or `1` (world-writable files or directories),
+widens access to this user's new files for all other accounts.
+
+Scope:
+
+- Login shells that read `/etc/profile.d`, including an SSH login with a
+  shell, `su - <user>` and `sudo -iu <user>`: bash and sh on all platforms,
+  zsh where its system `zprofile` sources `/etc/profile` (Arch Linux, EL).
+  Debian's zsh does not read it, and neither does fish.
+- Not covered: commands that start no login shell, such as `sudo -u <user>
+  <command>`, `ssh <host> <command>`, cron jobs and systemd services. They keep
+  the umask they inherit or get from PAM; a service sets its own `UMask=` in
+  its unit or a drop-in.
+- Not covered: graphical desktop sessions. Applications and the terminals
+  opened in them keep the umask of the display manager, PAM and the systemd
+  user manager. For a desktop account, change the host default
+  (`pam_umask` of `marcstraube.common.pam_hardening`) instead.
+
+Interplay with `marcstraube.common.pam_hardening`: that role sets the
+host-wide default (`pam_umask`, default `0077`) as `UMASK` in
+`/etc/login.defs`, which `pam_umask` applies during the PAM session, before
+the shell starts. The login shell sources `/etc/profile.d` afterwards, so the
+per-user `umask` overrides that default for this user only. This does not
+depend on the PAM stack: `pam_umask`, and with it a `umask=` entry in the GECOS
+field, only runs where the session stack loads it (on Arch Linux in
+`system-login`, but not for `su` or `sudo`; on EL in `postlogin`, but not for
+`sudo`; on Debian in `common-session` and `common-session-noninteractive`).
 
 ### Cache Subvolume
 
@@ -310,7 +368,7 @@ filesystem mounted there. To move an existing user onto a subvolume:
 | `users:groups`         | Group management                            |
 | `users:users`          | User creation/removal, `~/.cache` subvolume |
 | `users:ssh-keys`       | SSH key deployment                          |
-| `users:environment`    | Per-user login variables                    |
+| `users:environment`    | Per-user login variables and umask          |
 | `users:profile-images` | Profile image management                    |
 
 ## Example Playbook
@@ -355,9 +413,17 @@ Driver: `default` (Vagrant) | Platforms: Arch Linux
 
 ## References
 
+Related roles:
+
+- [marcstraube.common.pam_hardening](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/pam_hardening/README.md)
+  — host-wide default umask through `pam_umask`
+
+External:
+
 - [useradd(8)](https://man7.org/linux/man-pages/man8/useradd.8.html) — user account creation man page
 - [login.defs(5)](https://man7.org/linux/man-pages/man5/login.defs.5.html) — shadow password suite configuration
 - [Ansible Vault](https://docs.ansible.com/ansible/latest/vault_guide/index.html) — encrypting files and variables
+- [pam_umask(8)](https://man7.org/linux/man-pages/man8/pam_umask.8.html) — umask from login.defs and the GECOS field
 
 ## License
 
