@@ -220,6 +220,11 @@ openssh_server_client_alive_count_max: 3
 # Strict modes (check file permissions)
 openssh_server_strict_modes: true
 
+# Environment variables sshd accepts from the client (AcceptEnv). The
+# default is the distribution's: LANG LC_* COLORTERM NO_COLOR on Debian,
+# none on Arch Linux and EL. [] omits the directive.
+openssh_server_accept_env: '{{ __openssh_server_accept_env | default([]) }}'
+
 #
 # Forwarding
 #
@@ -279,8 +284,9 @@ openssh_server_banner_content: |
 # Logging
 #
 
-# Syslog facility
-openssh_server_syslog_facility: 'AUTH'
+# Syslog facility. The default is the distribution's: AUTHPRIV on EL (rsyslog
+# writes it to /var/log/secure), AUTH on Arch Linux and Debian.
+openssh_server_syslog_facility: '{{ __openssh_server_syslog_facility | default("AUTH") }}'
 
 # Log level: QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2, DEBUG3
 openssh_server_log_level: 'VERBOSE'
@@ -363,10 +369,11 @@ openssh_server_match_blocks: []
 # Extra Configuration
 #
 
-# Extra sshd_config lines appended to session config
+# Extra global sshd_config lines, written after the session settings and
+# before the forwarding settings of sshd_config. No Match lines here: they
+# would capture the rest of the file; use openssh_server_match_blocks.
 openssh_server_extra_sshd_config: []
 # Example:
-#   - 'AcceptEnv LANG LC_*'
 #   - 'DebianBanner no'
 
 #

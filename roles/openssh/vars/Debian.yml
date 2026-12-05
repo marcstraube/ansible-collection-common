@@ -17,6 +17,16 @@ __openssh_host_keys_dir: '/etc/ssh'
 
 __openssh_sftp_server: '/usr/lib/openssh/sftp-server'
 
+# Syslog facility: the sshd default
+__openssh_server_syslog_facility: 'AUTH'
+
+# AcceptEnv of the packaged sshd_config
+__openssh_server_accept_env:
+  - 'LANG'
+  - 'LC_*'
+  - 'COLORTERM'
+  - 'NO_COLOR'
+
 __openssh_userdbctl: '/usr/bin/userdbctl'
 
 __openssh_ssh_audit_package: 'ssh-audit'

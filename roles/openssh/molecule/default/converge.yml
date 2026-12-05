@@ -57,12 +57,14 @@
     openssh_server_sftp_chroot_group: 'sftponly'
     openssh_server_sftp_chroot_directory: '/home/%u'
 
-    # Test match blocks
+    # Test match blocks; MaxAuthTries differs from the global value, so the
+    # verify can tell that the block applies
     openssh_server_match_blocks:
       - match: 'User testdeploy'
         options:
           PasswordAuthentication: 'no'
           AllowTcpForwarding: 'no'
+          MaxAuthTries: '2'
 
     # Test extra config
     openssh_server_extra_sshd_config:
@@ -80,6 +82,49 @@
     openssh_tools_autossh_enabled: true
 
   tasks:
+    # A foreign drop-in sorted before every other file: its single-value
+    # settings must not override the role's and a setting the role leaves
+    # unset applies. The directory starts with 0755, the role must set 0700.
+    - name: Converge | Create sshd_config.d directory with a wide mode
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      # The role sets 0700; resetting it on the idempotence run would
+      # report a change
+      tags:
+        - molecule-idempotence-notest
+
+    - name: Converge | Write foreign drop-in with global settings
+      ansible.builtin.copy:
+        content: |
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          X11Forwarding yes
+          LogLevel DEBUG3
+          PermitUserRC no
+        dest: /etc/ssh/sshd_config.d/05-foreign.conf
+        owner: root
+        group: root
+        mode: '0600'
+
+    # Additive keywords inside a Match block apply to the matched
+    # connections only: the role must not warn about this file. The block
+    # ends at the end of the file.
+    - name: Converge | Write foreign drop-in with a Match block only
+      ansible.builtin.copy:
+        content: |
+          # Port 2223 in a comment
+          Match User foreigner
+              AllowUsers foreigner
+              DenyGroups=nobody
+        dest: /etc/ssh/sshd_config.d/07-foreign-match.conf
+        owner: root
+        group: root
+        mode: '0600'
+
     - name: Converge | Ensure environment.d directory
       ansible.builtin.file:
         path: /etc/environment.d
@@ -167,6 +212,146 @@
               - "'Validate openssh_askpass_program with another choice' in ansible_failed_task.name"
             fail_msg: 'Unexpected failure: {{ ansible_failed_result }}'
 
+    # The extra lines are global: a Match line would capture the rest of
+    # sshd_config, so the role must refuse it before writing anything
+    - name: Converge | Reject a Match line in the extra sshd_config lines
+      block:
+        - name: Converge | Include openssh role with a Match line in the extra lines  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            openssh_server_extra_sshd_config:
+              - 'AcceptEnv LANG LC_*'
+              - '  match User backup'
+
+        - name: Converge | Fail because a Match line in the extra lines was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted a Match line in openssh_server_extra_sshd_config.'
+      rescue:
+        - name: Converge | Assert the validation stopped a Match line in the extra lines
+          ansible.builtin.assert:
+            that:
+              - "'Validate openssh_server_extra_sshd_config has no Match line' in ansible_failed_task.name"
+              - "'use openssh_server_match_blocks' in ansible_failed_result.msg"
+            fail_msg: 'Unexpected failure: {{ ansible_failed_result }}'
+
+    - name: Converge | Reject a string in openssh_server_accept_env
+      block:
+        - name: Converge | Include openssh role with a string in openssh_server_accept_env  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            openssh_server_accept_env: 'LANG LC_*'
+
+        - name: Converge | Fail because a string in openssh_server_accept_env was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted a string in openssh_server_accept_env.'
+      rescue:
+        - name: Converge | Assert the validation stopped a string in openssh_server_accept_env
+          ansible.builtin.assert:
+            that:
+              - "'Validate openssh_server_accept_env is a list' in ansible_failed_task.name"
+              - "'must be a list' in ansible_failed_result.msg"
+            fail_msg: 'Unexpected failure: {{ ansible_failed_result }}'
+
     - name: Converge | Include openssh role  # noqa: role-name[path]
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../..'
+
+    # No foreign drop-in sets an additive keyword globally yet. On the
+    # idempotence run 06-foreign-additive.conf from below already exists.
+    - name: Converge | Assert no warning without a foreign drop-in with additive keywords
+      ansible.builtin.assert:
+        that:
+          - __openssh_server_foreign_additive_warning is skipped
+        fail_msg: >-
+          The role warned without a foreign drop-in with additive keywords:
+          {{ __openssh_server_foreign_additive_warning.msg | default('') }}
+      tags:
+        - molecule-idempotence-notest
+
+    # A drop-in of an earlier role version, as left on an upgraded host. Its
+    # LogLevel must not override the role's, and the role must leave it as it
+    # is: it does not clean up leftovers of earlier versions.
+    - name: Converge | Write drop-in of an earlier role version
+      ansible.builtin.copy:
+        content: |
+          SyslogFacility AUTH
+          LogLevel INFO
+        dest: /etc/ssh/sshd_config.d/85-logging.conf
+        owner: root
+        group: root
+        mode: '0600'
+
+    # Global additive keywords in a foreign drop-in, in the spellings sshd
+    # accepts: any case, separated by whitespace or '='. Port 2222 is free
+    # in the container; nothing in the verify logs in over SSH, so
+    # AllowUsers locks out nothing the test needs.
+    - name: Converge | Write foreign drop-in with additive keywords
+      ansible.builtin.copy:
+        content: |
+          # Additive keywords set outside the role
+          port 2222
+          AllowUsers=foreigner
+            ALLOWGROUPS foreigners
+          Match User foreigner
+              DenyUsers foreigner
+        dest: /etc/ssh/sshd_config.d/06-foreign-additive.conf
+        owner: root
+        group: root
+        mode: '0600'
+
+    # sshd follows symlinks in the Include glob, so the role reads them too.
+    # ListenAddress 0.0.0.0 keeps sshd listening on 127.0.0.1:22 for the
+    # verify.
+    - name: Converge | Write target of a symlinked foreign drop-in
+      ansible.builtin.copy:
+        content: |
+          ListenAddress 0.0.0.0
+        dest: /root/foreign-link-target.conf
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Converge | Link foreign drop-in into sshd_config.d
+      ansible.builtin.file:
+        src: /root/foreign-link-target.conf
+        dest: /etc/ssh/sshd_config.d/08-foreign-link.conf
+        state: link
+
+    - name: Converge | Include openssh role with foreign drop-ins  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    # Global lines only: DenyUsers sits in a Match block, 07-foreign-match.conf
+    # holds a Match block only, the other foreign drop-ins no additive keyword
+    - name: Converge | Assert the warning names the foreign drop-in and its keywords
+      ansible.builtin.assert:
+        that:
+          - __openssh_server_foreign_additive_warning is not skipped
+          - >-
+            '/etc/ssh/sshd_config.d/06-foreign-additive.conf (Port, AllowUsers, AllowGroups);
+            /etc/ssh/sshd_config.d/08-foreign-link.conf (ListenAddress).'
+            in __openssh_server_foreign_additive_warning.msg
+          - "'DenyUsers' not in __openssh_server_foreign_additive_warning.msg"
+          - "'07-foreign-match.conf' not in __openssh_server_foreign_additive_warning.msg"
+          - "'05-foreign.conf' not in __openssh_server_foreign_additive_warning.msg"
+          - "'85-logging.conf' not in __openssh_server_foreign_additive_warning.msg"
+          - "'90-match.conf' not in __openssh_server_foreign_additive_warning.msg"
+          - "'Drop-ins That Add Up' in __openssh_server_foreign_additive_warning.msg"
+        fail_msg: >-
+          Unexpected warning about foreign drop-ins:
+          {{ __openssh_server_foreign_additive_warning.msg | default('none') }}
+
+    # Created after the role, so the role creates the sftponly group itself;
+    # the verify checks that the Match blocks apply to these users
+    - name: Converge | Create Match block test users
+      ansible.builtin.user:
+        name: '{{ item.name }}'
+        groups: '{{ item.groups }}'
+        create_home: false
+      loop:
+        - {name: 'testdeploy', groups: []}
+        - {name: 'sftptest', groups: ['sftponly']}
+      loop_control:
+        label: '{{ item.name }}'

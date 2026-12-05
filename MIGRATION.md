@@ -15,6 +15,161 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `openssh` — the role writes `sshd_config` as a whole
+
+The role now templates `/etc/ssh/sshd_config` (mode `0600`) with all of its
+global settings, followed by `Include /etc/ssh/sshd_config.d/*.conf` as the
+last line. The previous file is kept as a backup next to it
+(`sshd_config.<number>.<date>~`), the reference for a rollback. The role no
+longer writes `10-network.conf`, `15-authorized-keys.conf`,
+`20-hostkeys.conf`, `30-crypto.conf`, `40-authentication.conf`,
+`50-access.conf`, `60-session.conf`, `70-forwarding.conf`,
+`80-subsystems.conf` and `85-logging.conf` in `sshd_config.d`; the `Match`
+blocks stay in `sshd_config.d/90-match.conf`. Tools that read `sshd_config`
+alone, such as rkhunter, now see the role's values.
+
+sshd keeps the first value it reads for most keywords, so a global line in a
+drop-in can no longer change a single-value setting of the role. A `Match`
+block in any drop-in still overrides the role's settings for the
+connections it matches, `Match all` (e.g. with `PasswordAuthentication yes`)
+for every connection. It still adds settings the
+role leaves unset, and `Port`, `ListenAddress`, `HostKey`, `HostCertificate`,
+`AcceptEnv`, `AllowUsers`, `DenyUsers`, `AllowGroups` and `DenyGroups` add up
+over all files: their values from any drop-in are added to the role's.
+The role now warns about every drop-in in `sshd_config.d` it does not write
+whose global lines set one of these keywords, naming the file and the
+keywords; it leaves the files unchanged.
+
+What changes on existing hosts:
+
+- Any drop-in that sorted before the role's files and set one of the role's
+  single-value settings (written by an installer such as cloud-init,
+  `ipa-client-install` or realmd, by a vendor or by hand, e.g. `00-*.conf`
+  to `09-*.conf`) used to win and is now overridden by the role.
+- FreeIPA/SSSD clients: `ipa-client-install` writes `04-ipa.conf` with
+  `AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys`,
+  `AuthorizedKeysCommandUser nobody`, `ChallengeResponseAuthentication yes`
+  (an alias of `KbdInteractiveAuthentication`), `GSSAPIAuthentication yes`,
+  `PubkeyAuthentication yes`, `KerberosAuthentication no` and `UsePAM yes`.
+  It sorted before `15-authorized-keys.conf` and `40-authentication.conf`,
+  so SSSD looked up the users' public keys and keyboard-interactive logins
+  were on. Now the role's `AuthorizedKeysCommand none` and
+  `KbdInteractiveAuthentication no` apply: keys stored in IPA are no longer
+  accepted, and keyboard-interactive logins (password, OTP) are refused.
+  `GSSAPIAuthentication yes` still applies, the role leaves it unset.
+- EL: the package's `50-redhat.conf` sorted before `70-forwarding.conf`, so
+  its `X11Forwarding yes` was effective instead of the role's
+  `openssh_server_x11_forwarding` (default `false`). X11 forwarding is now
+  off on EL unless the inventory enables it. `SyslogFacility AUTHPRIV` from
+  the same file was effective as well: `openssh_server_syslog_facility` now
+  defaults to `AUTHPRIV` on EL (`AUTH` elsewhere), so the facility stays the
+  same unless the inventory sets it.
+- Debian: `AcceptEnv LANG LC_* COLORTERM NO_COLOR` came from the packaged
+  `sshd_config`; it is now the Debian default of the new variable
+  `openssh_server_accept_env`.
+- Changes made by hand in `sshd_config` are overwritten.
+- `openssh_server_extra_sshd_config` is written into the global part of
+  `sshd_config`; a `Match` line there now fails the run, use
+  `openssh_server_match_blocks`. A string in `openssh_server_accept_env`
+  fails the run as well, it takes a list.
+
+#### Required action
+
+- Before the upgrade, save the effective settings on each host and compare
+  them after the run; only the changes above are expected:
+
+  ```bash
+  sshd -T > /root/sshd-T.before
+  # after the run
+  sshd -T | diff /root/sshd-T.before -
+  ```
+
+- Look for early drop-ins whose settings must stay effective
+  (`grep -H . /etc/ssh/sshd_config.d/0*.conf`) and move their single-value
+  settings into the inventory before the upgrade.
+- FreeIPA/SSSD clients, before the upgrade:
+
+  ```yaml
+  openssh_server_authorized_keys_command: '/usr/bin/sss_ssh_authorizedkeys'
+  openssh_server_authorized_keys_command_user: 'nobody'
+  # only for keyboard-interactive logins (password, OTP); they also need
+  # openssh_server_authentication_methods to allow keyboard-interactive,
+  # the default 'publickey' refuses them
+  openssh_server_kbd_interactive_authentication: true
+  ```
+
+  Check before and after the run:
+  `sshd -T | grep -i -E 'authorizedkeyscommand|kbdinteractive'` must show the
+  same values.
+- Remove the drop-ins of the earlier versions in the same run that applies
+  the new version. Hosts with OpenSSH before 9.5 (e.g. EL 9 hosts still on
+  8.7p1, check with `ssh -V`) reject a second `Subsystem sftp` as already
+  defined: there the leftover `80-subsystems.conf` makes the validation of
+  the new `sshd_config` fail, and the run stops without changing the active
+  file. The example playbook removes the files and then applies the role in
+  one play, on all platforms alike. sshd is restarted once, by the role's
+  handler at the end of the play, after the new `sshd_config` passed
+  `sshd -t`. Keep the removal in `tasks` directly before the role: handlers
+  notified in `pre_tasks` run before the role, and a restart between the
+  removal and the new `sshd_config` starts sshd with the distribution's
+  defaults only. If the role fails after the removal, the running sshd keeps
+  its settings; fix the cause and run the playbook again before sshd is
+  restarted. Do not run the example with `--force-handlers` or
+  `force_handlers = true`: a failed role run would then still restart sshd,
+  with the distribution's defaults only (e.g. port 22 instead of the
+  configured port).
+
+  ```yaml
+  - name: Remove the sshd drop-ins of earlier openssh role versions
+    hosts: all
+    become: true
+    tasks:
+      - name: Remove the drop-ins the role no longer writes
+        ansible.builtin.file:
+          path: '/etc/ssh/sshd_config.d/{{ item }}'
+          state: absent
+        loop:
+          - 10-network.conf
+          - 15-authorized-keys.conf
+          - 20-hostkeys.conf
+          - 30-crypto.conf
+          - 40-authentication.conf
+          - 50-access.conf
+          - 60-session.conf
+          - 70-forwarding.conf
+          - 80-subsystems.conf
+          - 85-logging.conf
+        notify: 'restart sshd'
+
+      - name: Apply the openssh role
+        ansible.builtin.import_role:
+          name: marcstraube.common.openssh
+  ```
+
+  Limit the play to the hosts that run the role (`--limit` or `hosts:`).
+
+  The role does not remove them. Like any other drop-in with these
+  keywords, `10-network.conf`, `20-hostkeys.conf` and, depending on the
+  inventory, `50-access.conf` and `60-session.conf` get the role's warning
+  about drop-ins that add up; the role does not know them as files of
+  earlier versions. They are read after the role's settings and override
+  none of them, but their `Port`, `ListenAddress`, `HostKey`, `AllowUsers`,
+  `DenyUsers`, `AllowGroups`, `DenyGroups` and `AcceptEnv` values add up
+  with the role's. Until they are removed, sshd logs `Bind to port 22 ...
+  failed: Address already in use` for the repeated port, a port, host key or
+  user dropped from the inventory stays active, and the reverse: an
+  `openssh_server_listen_addresses`, `openssh_server_allow_*` or
+  `openssh_server_deny_*` list emptied in the inventory keeps the old limit
+  from the leftover file. A narrowed listen address or allow list can then
+  lock you out, leaving only console or rescue access. Remove the files
+  before changing these lists.
+- EL hosts that need X11 forwarding: set
+  `openssh_server_x11_forwarding: true`.
+- Settings made by hand in `sshd_config`: move them to
+  `openssh_server_extra_sshd_config` or, for settings the role leaves unset,
+  to a drop-in in `sshd_config.d`. The backup of the previous file shows
+  what was there.
+
 ## v3.2.7 - 2026-12-03
 
 ### `clamav` — clamd listens on `clamav_socket` on Arch Linux and Debian

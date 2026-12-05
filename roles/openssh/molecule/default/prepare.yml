@@ -3,6 +3,12 @@
   hosts: all
   gather_facts: true
 
+  vars:
+    # rkhunter checks sshd_config in the verify; EPEL 10 has no rkhunter
+    __prepare_rkhunter_available: >-
+      {{ not (ansible_facts['os_family'] == 'RedHat'
+              and ansible_facts['distribution_major_version'] | int >= 10) }}
+
   tasks:
     - name: Prepare | Update package cache (Arch)
       community.general.pacman:
@@ -54,3 +60,24 @@
         path: /run/sshd
         state: directory
         mode: '0755'
+
+    - name: Prepare | Install rkhunter
+      ansible.builtin.package:
+        name: 'rkhunter'
+        state: present
+      retries: 3
+      delay: 5
+      when: __prepare_rkhunter_available | bool
+
+    # The SSH options of marcstraube.common.rkhunter (role defaults)
+    - name: Prepare | Set rkhunter SSH options
+      ansible.builtin.lineinfile:
+        path: /etc/rkhunter.conf
+        regexp: '^{{ item.key }}='
+        line: '{{ item.key }}={{ item.value }}'
+      loop:
+        - {key: 'ALLOW_SSH_ROOT_USER', value: 'no'}
+        - {key: 'ALLOW_SSH_PROT_V1', value: '2'}
+      loop_control:
+        label: '{{ item.key }}'
+      when: __prepare_rkhunter_available | bool
