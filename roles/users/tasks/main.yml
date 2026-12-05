@@ -24,6 +24,51 @@
   tags:
     - always
 
+# environment names end up unquoted in /etc/profile.d/users-environment.sh
+- name: Main | Validate environment variable names
+  ansible.builtin.assert:
+    that:
+      - __users_environment_invalid | length == 0
+    fail_msg: "users_list environment: {{ __users_environment_invalid | join(', ') }} not valid shell variable names"
+    quiet: true
+  vars:
+    __users_environment_invalid: >-
+      {%- set ns = namespace(names=[]) -%}
+      {%- for user in users_list if user.state | default('present') == 'present' -%}
+      {%- for name in (user.environment | default({}, true)).keys() -%}
+      {%- if name is not string or name is not match('^[A-Za-z_][A-Za-z0-9_]*\\Z') -%}
+      {%- set ns.names = ns.names + [name | string] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.names | unique | list }}
+  when: users_enabled | bool
+  tags:
+    - always
+
+# An unquoted 0027 is an integer to YAML (23), so only strings are accepted
+- name: Main | Validate umask values
+  ansible.builtin.assert:
+    that:
+      - __users_umask_invalid | length == 0
+    fail_msg: >-
+      users_list umask: {{ __users_umask_invalid | join(', ') }} not a quoted
+      octal string such as '0027' or '027'
+    quiet: true
+  vars:
+    __users_umask_invalid: >-
+      {%- set ns = namespace(users=[]) -%}
+      {%- for user in users_list | selectattr('umask', 'defined') -%}
+      {%- if user.state | default('present') == 'present'
+             and (user.umask is not string or user.umask is not match('^0?[0-7]{3}\\Z')) -%}
+      {%- set ns.users = ns.users + [user.name] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.users }}
+  when: users_enabled | bool
+  tags:
+    - always
+
 - name: Main | Import groups tasks
   ansible.builtin.import_tasks: groups.yml
   when: users_enabled | bool

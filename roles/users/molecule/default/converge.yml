@@ -111,6 +111,12 @@
         uid: 3011
         shell: '/bin/bash'
 
+      # Login shell umask; an empty environment (YAML null) must not break it
+      - name: 'umaskuser'
+        uid: 3012
+        umask: '0027'
+        environment:
+
   tasks:
     - name: Converge | Include users role  # noqa: role-name[path]
       ansible.builtin.include_role:

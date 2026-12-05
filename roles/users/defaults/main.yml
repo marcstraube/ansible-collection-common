@@ -68,6 +68,8 @@ users_groups: []
 #           dest: 'id_agent'             # private key stays in the agent
 #       environment:               # Login shell variables for this user only,
 #         HTTP_PROXY: 'http://proxy.example.com:3128'  # in /etc/profile.d/users-environment.sh
+#       umask: '0027'              # Login shell umask for this user only (quoted octal),
+#                                  # in /etc/profile.d/users-environment.sh
 #       profile_image: ''          # Path to image file
 #       state: 'present'           # present, absent
 users_list: []
