@@ -77,10 +77,64 @@ overrides if needed.
 
 ### Authentication
 
-| Variable               | Default            | Description                  |
-|------------------------|--------------------|------------------------------|
-| `chrony_keys_file`     | `/etc/chrony.keys` | Key file path                |
-| `chrony_generate_keys` | `false`            | Generate key file if missing |
+| Variable               | Default            | Description                                           |
+|------------------------|--------------------|-------------------------------------------------------|
+| `chrony_keys_file`     | `/etc/chrony.keys` | Key file path                                         |
+| `chrony_keys`          | `[]`               | Symmetric keys written to the key file                |
+| `chrony_generate_keys` | `false`            | Generate key file if missing (not with `chrony_keys`) |
+
+`chrony.conf` gets the `keyfile` directive only when `chrony_keys` is set,
+`chrony_generate_keys` is on or `chrony_keys_file` already exists on the host.
+A key file of your own keeps working; without any key file the directive stays
+out, so chronyd does not log `Could not open keyfile` at every start.
+
+`chrony_keys` deploys keys shared with an NTP server, client or peer. The list
+replaces the whole content of `chrony_keys_file` (owner root, group of the
+chronyd user, mode `0640`, as chrony.conf(5) asks) and takes precedence over
+`chrony_generate_keys`. Each entry is written as `<id> <type> <key>`:
+
+| Key    | Required | Description                                                     |
+|--------|----------|-----------------------------------------------------------------|
+| `id`   | yes      | Integer from 1 to 4294967295, unique in the list                |
+| `type` | no       | Hash function or cipher, default `MD5` (accepted types below)   |
+| `key`  | yes      | `HEX:` and hex digits, or printable ASCII without whitespace    |
+
+Accepted types: `MD5`, `SHA1`, `SHA256`, `SHA384`, `SHA512`, `SHA3-224`,
+`SHA3-256`, `SHA3-384`, `SHA3-512`, `AES128`, `AES256`. An ASCII key may carry
+the optional `ASCII:` prefix.
+
+The role rejects an entry with an invalid or duplicate id, an unknown type,
+whitespace in the key, an odd number of hex digits or an AES key of the wrong
+length (128 bits for `AES128`, 256 bits for `AES256`); chronyd would otherwise
+skip the key with a log line only. `TIGER` and `WHIRLPOOL` from chrony.conf(5)
+are not accepted: the chrony packages of the supported platforms are built
+without them.
+
+chrony.conf(5) recommends the AES ciphers and the SHA3 hash functions, and
+random keys of at least 128 bits in hex (32 hex digits after `HEX:`); avoid
+`MD5`. `chronyc keygen 10 AES128` prints a suitable line. Keep the key in the
+vault:
+
+```yaml
+chrony_keys:
+  - id: 10
+    type: 'AES128'
+    key: '{{ vault_chrony_ntp_key }}'   # 'HEX:<32 hex digits>'
+
+chrony_ntp_servers:
+  - server: 'ntp.example.com'
+    options: 'iburst key 10'
+```
+
+The server (or peer) needs the same key under the same id in its own key file.
+A changed key list takes effect through `chronyc rekey`, without a restart of
+chronyd. The role keeps the previous file as a timestamped backup next to it
+(same owner and mode); remove old backups by hand.
+
+Emptying `chrony_keys` does not revoke any key: the key file stays on the host
+and chrony.conf keeps referencing it until you delete the file by hand. The
+role does not enforce key strength either; like chronyd it accepts `MD5` (the
+default type) and short keys, so choose the type and length yourself.
 
 ### NTS (Network Time Security)
 

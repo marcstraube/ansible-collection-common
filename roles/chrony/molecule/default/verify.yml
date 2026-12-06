@@ -3,6 +3,10 @@
   hosts: all
   gather_facts: true
 
+  vars:
+    # Role default of chrony_keys_file
+    __verify_chrony_keys_file: '/etc/chrony.keys'
+
   tasks:
     #
     # Load OS-Specific Variables
@@ -28,8 +32,8 @@
         name: chrony
         state: present
       check_mode: true
-      register: chrony_pkg_check
-      failed_when: chrony_pkg_check.changed
+      register: __verify_chrony_pkg_check
+      failed_when: __verify_chrony_pkg_check.changed
 
     #
     # Configuration File Verification
@@ -38,13 +42,13 @@
     - name: Verify | Check configuration file exists
       ansible.builtin.stat:
         path: '{{ __chrony_config_file }}'
-      register: chrony_config_stat
+      register: __verify_chrony_config_stat
 
     - name: Verify | Assert config file exists and has correct permissions
       ansible.builtin.assert:
         that:
-          - chrony_config_stat.stat.exists
-          - chrony_config_stat.stat.mode == '0644'
+          - __verify_chrony_config_stat.stat.exists
+          - __verify_chrony_config_stat.stat.mode == '0644'
         fail_msg: 'Chrony config file missing or has incorrect permissions'
 
     #
@@ -54,11 +58,11 @@
     - name: Verify | Read chrony configuration
       ansible.builtin.slurp:
         src: '{{ __chrony_config_file }}'
-      register: chrony_config_content
+      register: __verify_chrony_config_content
 
     - name: Verify | Decode config content
       ansible.builtin.set_fact:
-        __chrony_config_decoded: '{{ chrony_config_content.content | b64decode }}'
+        __chrony_config_decoded: '{{ __verify_chrony_config_content.content | b64decode }}'
 
     - name: Verify | Check ansible_managed header
       ansible.builtin.assert:
@@ -124,16 +128,16 @@
         name: '{{ __chrony_service_name }}'
         enabled: true
       check_mode: true
-      register: chrony_service_enabled
-      failed_when: chrony_service_enabled.changed
+      register: __verify_chrony_service_enabled
+      failed_when: __verify_chrony_service_enabled.changed
 
     - name: Verify | Check chrony service is running
       ansible.builtin.systemd_service:
         name: '{{ __chrony_service_name }}'
         state: started
       check_mode: true
-      register: chrony_service_running
-      failed_when: chrony_service_running.changed
+      register: __verify_chrony_service_running
+      failed_when: __verify_chrony_service_running.changed
 
     #
     # Functional Tests
@@ -142,35 +146,35 @@
     - name: Verify | Test chronyc tracking command works
       ansible.builtin.command:
         cmd: chronyc tracking
-      register: chrony_tracking
+      register: __verify_chrony_tracking
       changed_when: false
-      failed_when: chrony_tracking.rc != 0
+      failed_when: __verify_chrony_tracking.rc != 0
 
     - name: Verify | Check tracking output contains expected fields
       ansible.builtin.assert:
         that:
-          - "'Reference ID' in chrony_tracking.stdout or 'Leap status' in chrony_tracking.stdout"
+          - "'Reference ID' in __verify_chrony_tracking.stdout or 'Leap status' in __verify_chrony_tracking.stdout"
         fail_msg: 'Chronyc tracking output does not contain expected fields'
 
     - name: Verify | Test chronyc sources command works
       ansible.builtin.command:
         cmd: chronyc sources
-      register: chrony_sources
+      register: __verify_chrony_sources
       changed_when: false
-      failed_when: chrony_sources.rc != 0
+      failed_when: __verify_chrony_sources.rc != 0
 
     - name: Verify | Check chronyc sources command returned output
       ansible.builtin.assert:
         that:
-          - "chrony_sources.stdout | length > 0"
+          - "__verify_chrony_sources.stdout | length > 0"
         fail_msg: 'chronyc sources returned no output'
 
     - name: Verify | Test chronyc activity command works
       ansible.builtin.command:
         cmd: chronyc activity
-      register: chrony_activity
+      register: __verify_chrony_activity
       changed_when: false
-      failed_when: chrony_activity.rc != 0
+      failed_when: __verify_chrony_activity.rc != 0
 
     #
     # Log Directory Verification
@@ -179,14 +183,14 @@
     - name: Verify | Check log directory exists
       ansible.builtin.stat:
         path: /var/log/chrony
-      register: chrony_log_dir
+      register: __verify_chrony_log_dir
 
     - name: Verify | Assert log directory exists with correct ownership
       ansible.builtin.assert:
         that:
-          - chrony_log_dir.stat.exists
-          - chrony_log_dir.stat.isdir
-          - chrony_log_dir.stat.mode == '0750'
+          - __verify_chrony_log_dir.stat.exists
+          - __verify_chrony_log_dir.stat.isdir
+          - __verify_chrony_log_dir.stat.mode == '0750'
         fail_msg: 'Chrony log directory missing or wrong permissions'
 
     #
@@ -196,11 +200,278 @@
     - name: Verify | Check drift file parent directory exists
       ansible.builtin.stat:
         path: /var/lib/chrony
-      register: chrony_drift_dir
+      register: __verify_chrony_drift_dir
 
     - name: Verify | Assert drift file directory exists
       ansible.builtin.assert:
         that:
-          - chrony_drift_dir.stat.exists
-          - chrony_drift_dir.stat.isdir
+          - __verify_chrony_drift_dir.stat.exists
+          - __verify_chrony_drift_dir.stat.isdir
         fail_msg: 'Chrony drift file directory does not exist'
+
+    #
+    # Keys From chrony_keys
+    #
+
+    - name: Verify | Check key file
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_keys_stat
+
+    - name: Verify | Assert key file owner, group and mode
+      ansible.builtin.assert:
+        that:
+          - __verify_chrony_keys_stat.stat.exists
+          - __verify_chrony_keys_stat.stat.pw_name == 'root'
+          - __verify_chrony_keys_stat.stat.gr_name == __chrony_group
+          - __verify_chrony_keys_stat.stat.mode == '0640'
+        fail_msg: >-
+          Key file missing or wrong owner/mode:
+          {{ __verify_chrony_keys_stat.stat | default({}) | dict2items
+             | selectattr('key', 'in', ['exists', 'pw_name', 'gr_name', 'mode'])
+             | items2dict | to_json }}
+
+    - name: Verify | Read key file
+      ansible.builtin.slurp:
+        src: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_keys_content
+
+    # chrony_generate_keys is on in converge: the list must replace the file,
+    # no generated key 1 may appear
+    - name: Verify | Assert key file holds exactly the chrony_keys entries
+      ansible.builtin.assert:
+        that:
+          - __verify_chrony_keys_lines == __verify_chrony_keys_expected
+          - "'Ansible managed' in (__verify_chrony_keys_content.content | b64decode)"
+        fail_msg: 'Key file lines: {{ __verify_chrony_keys_lines | to_json }}'
+      vars:
+        __verify_chrony_keys_lines: >-
+          {{ (__verify_chrony_keys_content.content | b64decode).splitlines()
+             | select('match', '[0-9]') | list }}
+        __verify_chrony_keys_expected:
+          - '10 AES128 HEX:00112233445566778899AABBCCDDEEFF'
+          - '20 SHA3-256 HEX:00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF'
+          - '30 MD5 molecule-ascii-key'
+
+    - name: Verify | Assert keyfile directive with chrony_keys
+      ansible.builtin.assert:
+        that:
+          - __chrony_config_decoded is search('(?m)^keyfile ' ~ __verify_chrony_keys_file ~ '$')
+        fail_msg: 'keyfile directive missing although chrony_keys is set'
+
+    - name: Verify | Read authentication data of the sources
+      ansible.builtin.command:
+        cmd: chronyc -n authdata
+      register: __verify_chrony_authdata
+      changed_when: false
+
+    # chronyd loaded key 10 from the file and uses it for the source: KLen
+    # is the key length in bits (0 for a missing key); chronyc prints the
+    # type as a number, so only the length is checked
+    - name: Verify | Assert chronyd uses key 10 for the authenticated source
+      ansible.builtin.assert:
+        that:
+          - __verify_chrony_authdata.stdout is search('(?m)^127\.0\.0\.1\s+SK\s+10\s+[0-9]+\s+128\s')
+        fail_msg: 'chronyc authdata: {{ __verify_chrony_authdata.stdout_lines | to_json }}'
+
+    #
+    # Rejected Entry
+    #
+
+    - name: Verify | Checksum key file before the invalid run
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_keys_before
+
+    # One run covers every rejection; chrony_keys_file: null must be reported,
+    # not crash the validation
+    - name: Verify | Run the role with invalid key entries
+      block:
+        - name: Verify | Include chrony role with invalid key entries  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            chrony_keys_file: null
+            chrony_keys:
+              - id: 10
+                type: 'TIGER'
+                key: 'HEX:00112233445566778899AABBCCDDEEFF'
+              - id: 11
+                type: 'SHA256'
+                key: 'verify secret'
+              - id: 0
+                type: 'SHA1'
+                key: 'HEX:0011'
+              - id: 12
+                type: 'SHA1'
+                key: 'HEX:0011'
+              - id: 12
+                type: 'SHA1'
+                key: 'HEX:2233'
+              - id: 13
+                type: 'SHA256'
+                key: 'HEX:001'
+              - id: 14
+                type: 'AES128'
+                key: 'HEX:0011'
+              - id: 15
+                key: 'ASCII:'
+              - id: 16
+                key: "verifynewline\n"
+
+        - name: Verify | Record accepted invalid entries
+          ansible.builtin.set_fact:
+            __verify_chrony_invalid_msg: ''
+      rescue:
+        - name: Verify | Record rejected invalid entries
+          ansible.builtin.set_fact:
+            __verify_chrony_invalid_msg: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Verify | Checksum key file after the invalid run
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_keys_after
+
+    - name: Verify | Assert invalid entries rejected with a message and the key file kept
+      ansible.builtin.assert:
+        that:
+          - "'chrony_keys is set but chrony_keys_file is empty' in __verify_chrony_invalid_msg"
+          - "\"entry 1 (id 10): unsupported type 'TIGER'\" in __verify_chrony_invalid_msg"
+          - "'entry 2 (id 11): key must be printable ASCII without whitespace' in __verify_chrony_invalid_msg"
+          - "'entry 3 (id 0): id must be an integer from 1 to 4294967295' in __verify_chrony_invalid_msg"
+          - "'entry 4 (id 12)' not in __verify_chrony_invalid_msg"
+          - "'entry 5 (id 12): duplicate id' in __verify_chrony_invalid_msg"
+          - "'entry 6 (id 13): HEX: key must have an even number of hex digits' in __verify_chrony_invalid_msg"
+          - "'entry 7 (id 14): AES128 key must be 128 bits' in __verify_chrony_invalid_msg"
+          - "'entry 8 (id 15): key must not be empty' in __verify_chrony_invalid_msg"
+          - "'entry 9 (id 16): key must be printable ASCII without whitespace' in __verify_chrony_invalid_msg"
+          - "'00112233445566778899' not in __verify_chrony_invalid_msg"
+          - "'verify secret' not in __verify_chrony_invalid_msg"
+          - "'verifynewline' not in __verify_chrony_invalid_msg"
+          - __verify_chrony_keys_after.stat.checksum == __verify_chrony_keys_before.stat.checksum
+        fail_msg: 'Invalid entries not rejected as expected: {{ __verify_chrony_invalid_msg | to_json }}'
+
+    #
+    # Existing Key File Without chrony_keys
+    #
+
+    - name: Verify | Replace the key file with one of the administrator's own
+      ansible.builtin.copy:
+        dest: '{{ __verify_chrony_keys_file }}'
+        content: "5 SHA256 HEX:{{ '00' * 32 }}\n"
+        owner: root
+        group: '{{ __chrony_group }}'
+        mode: '0640'
+
+    - name: Verify | Checksum own key file
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_own_keys_before
+
+    - name: Verify | Include chrony role with defaults and an existing key file  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Verify | Checksum own key file after the run
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_own_keys_after
+
+    - name: Verify | Read configuration with an existing key file
+      ansible.builtin.slurp:
+        src: '{{ __chrony_config_file }}'
+      register: __verify_chrony_config_own_keys
+
+    - name: Verify | Assert own key file kept and referenced
+      ansible.builtin.assert:
+        that:
+          - __verify_chrony_own_keys_after.stat.checksum == __verify_chrony_own_keys_before.stat.checksum
+          - >-
+            __verify_chrony_config_own_keys.content | b64decode
+            is search('(?m)^keyfile ' ~ __verify_chrony_keys_file ~ '$')
+        fail_msg: 'Own key file changed or keyfile directive missing'
+
+    #
+    # No Key File With Defaults
+    #
+
+    - name: Verify | Remove the key file
+      ansible.builtin.file:
+        path: '{{ __verify_chrony_keys_file }}'
+        state: absent
+
+    - name: Verify | Include chrony role with defaults and no key file  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Verify | Check key file after the defaults run
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_no_keys_stat
+
+    - name: Verify | Read configuration without a key file
+      ansible.builtin.slurp:
+        src: '{{ __chrony_config_file }}'
+      register: __verify_chrony_config_no_keys
+
+    - name: Verify | Assert no keyfile directive and no key file with defaults
+      ansible.builtin.assert:
+        that:
+          - not __verify_chrony_no_keys_stat.stat.exists
+          - "__verify_chrony_config_no_keys.content | b64decode is not search('(?m)^keyfile ')"
+        fail_msg: 'Defaults without a key file must not write a keyfile directive or a key file'
+
+    - name: Verify | Include chrony role with chrony_keys_file null  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        chrony_keys_file: null
+
+    - name: Verify | Read configuration with chrony_keys_file null
+      ansible.builtin.slurp:
+        src: '{{ __chrony_config_file }}'
+      register: __verify_chrony_config_null_keys
+
+    - name: Verify | Assert no keyfile directive with chrony_keys_file null
+      ansible.builtin.assert:
+        that:
+          - "__verify_chrony_config_null_keys.content | b64decode is not search('(?m)^keyfile ')"
+        fail_msg: 'chrony_keys_file null must leave out the keyfile directive'
+
+    #
+    # Generated Key
+    #
+
+    - name: Verify | Include chrony role with chrony_generate_keys  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        chrony_generate_keys: true
+
+    - name: Verify | Check generated key file
+      ansible.builtin.stat:
+        path: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_gen_keys_stat
+
+    - name: Verify | Read generated key file
+      ansible.builtin.slurp:
+        src: '{{ __verify_chrony_keys_file }}'
+      register: __verify_chrony_gen_keys_content
+
+    - name: Verify | Read configuration with a generated key
+      ansible.builtin.slurp:
+        src: '{{ __chrony_config_file }}'
+      register: __verify_chrony_config_gen_keys
+
+    - name: Verify | Assert generated key, its permissions and the keyfile directive
+      ansible.builtin.assert:
+        that:
+          - __verify_chrony_gen_keys_stat.stat.exists
+          - __verify_chrony_gen_keys_stat.stat.pw_name == 'root'
+          - __verify_chrony_gen_keys_stat.stat.gr_name == __chrony_group
+          - __verify_chrony_gen_keys_stat.stat.mode == '0640'
+          - __verify_chrony_gen_keys_content.content | b64decode is search('(?m)^1 SHA256 HEX:[0-9A-F]{64}$')
+          - >-
+            __verify_chrony_config_gen_keys.content | b64decode
+            is search('(?m)^keyfile ' ~ __verify_chrony_keys_file ~ '$')
+        fail_msg: 'Generated key file or keyfile directive not as expected'

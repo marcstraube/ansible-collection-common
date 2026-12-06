@@ -13,6 +13,85 @@
   tags:
     - always
 
+# chronyd skips a key it cannot parse with a log line only, so a bad entry
+# would leave the source without authentication. The message names entries by
+# position and id, never the key.
+- name: Main | Validate chrony_keys
+  ansible.builtin.assert:
+    that:
+      - chrony_keys is sequence
+      - chrony_keys is not string
+      - __chrony_keys_invalid | length == 0
+      - chrony_keys | length == 0 or chrony_keys_file | default('', true) | length > 0
+    fail_msg: "Invalid chrony_keys configuration: {{ __chrony_keys_problems | join(' ') }}"
+    quiet: true
+  vars:
+    __chrony_keys_problems: >-
+      {%- set problems = [] -%}
+      {%- if chrony_keys is not sequence or chrony_keys is string -%}
+      {%- set problems = problems + ['chrony_keys must be a list of {id, type, key} entries.'] -%}
+      {%- else -%}
+      {%- if chrony_keys | length > 0 and chrony_keys_file | default('', true) | length == 0 -%}
+      {%- set problems = problems + ['chrony_keys is set but chrony_keys_file is empty.'] -%}
+      {%- endif -%}
+      {%- if __chrony_keys_invalid | length > 0 -%}
+      {%- set problems = problems + ['Entries: ' ~ __chrony_keys_invalid | join('; ') ~ '.',
+            'Types: ' ~ __chrony_key_types | join(', ') ~ '; see chrony.conf(5), keyfile.'] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {{ problems }}
+    __chrony_keys_invalid: >-
+      {%- set ns = namespace(entries=[], ids=[]) -%}
+      {%- if chrony_keys is sequence and chrony_keys is not string -%}
+      {%- for entry in chrony_keys -%}
+      {%- set label = 'entry ' ~ loop.index -%}
+      {%- if entry is not mapping -%}
+      {%- set ns.entries = ns.entries + [label ~ ': not a mapping'] -%}
+      {%- else -%}
+      {%- set id = entry.id | default('') | string -%}
+      {%- set label = label ~ ' (id ' ~ (id if id | length > 0 else 'missing') ~ ')' -%}
+      {%- set reasons = [] -%}
+      {%- if id is not match('^[0-9]+\Z') or id | int < 1 or id | int > 4294967295 -%}
+      {%- set reasons = reasons + ['id must be an integer from 1 to 4294967295'] -%}
+      {%- elif id | int in ns.ids -%}
+      {%- set reasons = reasons + ['duplicate id'] -%}
+      {%- else -%}
+      {%- set ns.ids = ns.ids + [id | int] -%}
+      {%- endif -%}
+      {%- set type = entry.type | default('MD5') -%}
+      {%- if type not in __chrony_key_types -%}
+      {%- set reasons = reasons + ["unsupported type '" ~ type ~ "'"] -%}
+      {%- endif -%}
+      {%- set key = entry.key | default('') -%}
+      {%- if key is not string -%}
+      {%- set reasons = reasons + ['key must be printable ASCII without whitespace'] -%}
+      {%- else -%}
+      {%- set value = key[4:] if key.startswith('HEX:')
+            else key[6:] if key.startswith('ASCII:') else key -%}
+      {%- if value | length == 0 -%}
+      {%- set reasons = reasons + ['key must not be empty'] -%}
+      {%- elif key is not match('^[!-~]+\Z') -%}
+      {%- set reasons = reasons + ['key must be printable ASCII without whitespace'] -%}
+      {%- elif key.startswith('HEX:') and value is not match('^([0-9A-Fa-f]{2})+\Z') -%}
+      {%- set reasons = reasons + ['HEX: key must have an even number of hex digits'] -%}
+      {%- elif type in __chrony_key_cipher_lengths -%}
+      {%- set length = (value | length // 2) if key.startswith('HEX:') else value | length -%}
+      {%- if length != __chrony_key_cipher_lengths[type] -%}
+      {%- set reasons = reasons + [type ~ ' key must be ' ~ (__chrony_key_cipher_lengths[type] * 8) ~ ' bits'] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- if reasons | length > 0 -%}
+      {%- set ns.entries = ns.entries + [label ~ ': ' ~ reasons | join(', ')] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.entries }}
+  when: chrony_enabled | bool
+  tags:
+    - always
+
 - name: Main | Import install tasks
   ansible.builtin.import_tasks: install.yml
   when: chrony_enabled | bool

@@ -72,7 +72,10 @@ local stratum {{ chrony_local_stratum }}
 bindcmdaddress {{ chrony_bind_cmd_address }}
 bindcmdaddress ::1
 
-{% if chrony_keys_file %}
+{% if chrony_keys_file | default('', true) | length > 0
+      and (chrony_keys | length > 0
+           or chrony_generate_keys | bool
+           or __chrony_keys_file_stat.stat.exists | default(false)) %}
 
 # Keys
 keyfile {{ chrony_keys_file }}

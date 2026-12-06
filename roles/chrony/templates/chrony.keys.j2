@@ -1,0 +1,7 @@
+{{ ansible_managed | default('Ansible managed') | comment }}
+#
+# chrony.keys — symmetric keys for NTP authentication
+# See chrony.conf(5), keyfile directive.
+{% for entry in chrony_keys %}
+{{ entry.id | int }} {{ entry.type | default('MD5') }} {{ entry.key }}
+{% endfor %}
