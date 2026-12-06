@@ -1,81 +1,21 @@
 ---
-# Database directory: /var/lib/fail2ban — Subvolume + NoCOW
-- name: BTRFS | Check if fail2ban database parent filesystem is BTRFS
-  ansible.builtin.command:
-    cmd: stat -f -c %T /var/lib
-  register: __fail2ban_db_fstype
-  changed_when: false
-  check_mode: false
-  # stat may fail if directory does not exist yet
-  failed_when: false
-
-- name: BTRFS | Set database BTRFS detection fact
-  ansible.builtin.set_fact:
-    __fail2ban_db_is_btrfs: "{{ __fail2ban_db_fstype.stdout | default('') == 'btrfs' }}"
-
-- name: BTRFS | Check if fail2ban database directory is already a subvolume
-  ansible.builtin.command:
-    cmd: btrfs subvolume show /var/lib/fail2ban
-  register: __fail2ban_subvol_check
-  changed_when: false
-  check_mode: false
-  # Directory may not be a subvolume yet
-  failed_when: false
-  when: __fail2ban_db_is_btrfs | bool
-
-- name: BTRFS | Check if fail2ban database directory exists and has content
-  ansible.builtin.find:
-    paths: /var/lib/fail2ban
-    file_type: any
-  register: __fail2ban_dir_contents
-  when:
-    - __fail2ban_db_is_btrfs | bool
-    - __fail2ban_subvol_check.rc != 0
-
-- name: BTRFS | Create subvolume for fail2ban database directory
-  when:
-    - __fail2ban_db_is_btrfs | bool
-    - __fail2ban_subvol_check.rc != 0
-    - __fail2ban_dir_contents.matched == 0
-  block:
-    - name: BTRFS | Remove empty fail2ban database directory for subvolume creation
-      ansible.builtin.file:
-        path: /var/lib/fail2ban
-        state: absent
-
-    - name: BTRFS | Create BTRFS subvolume
-      ansible.builtin.command:
-        cmd: btrfs subvolume create /var/lib/fail2ban
-      changed_when: true
-
-    - name: BTRFS | Set ownership on subvolume
-      ansible.builtin.file:
-        path: /var/lib/fail2ban
-        owner: root
-        group: root
-        mode: '0755'
-        state: directory
-
-- name: BTRFS | Check NoCOW attribute on fail2ban database directory
-  ansible.builtin.command:
-    cmd: lsattr -d /var/lib/fail2ban
-  register: __fail2ban_db_lsattr
-  changed_when: false
-  check_mode: false
-  # lsattr may fail on non-ext/btrfs filesystems
-  failed_when: false
-  when: __fail2ban_db_is_btrfs | bool
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: BTRFS | Set NoCOW attribute on fail2ban database directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: /var/lib/fail2ban
-    state: directory
-    attributes: '+C'
-  when:
-    - __fail2ban_db_is_btrfs | bool
-    - "'C' not in (__fail2ban_db_lsattr.stdout | default(''))"
+# Database directory: /var/lib/fail2ban — Subvolume + NoCOW, through the
+# shared entry point of marcstraube.common.storage
+- name: BTRFS | Create subvolume for the fail2ban database directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - fail2ban
+        - fail2ban:install
+  vars:
+    storage_subvolume_path: '/var/lib/fail2ban'
+    storage_subvolume_owner: 'root'
+    storage_subvolume_group: 'root'
+    storage_subvolume_mode: '0755'
+    storage_subvolume_nocow: true
+    storage_subvolume_noexec: true
 
 # Log file: NoCOW only (single file in /var/log, no subvolume)
 - name: BTRFS | Check if fail2ban log directory is on BTRFS

@@ -1,0 +1,425 @@
+---
+# A loop-backed BTRFS filesystem with four roots the scenario chroots into:
+#   /srv/chroot-snapper  subvol=/@/.snapshots/1/snapshot (snapper rollback
+#                        layout, container '@'), /srv from subvol=/@srv
+#   /srv/chroot-plain    subvol=/@plain (subvolume below the top level)
+#   /srv/chroot-deep     subvol=/images/101/subvol-101-disk-0 (LXC guest on
+#                        a btrfs host)
+#   /srv/chroot-top      subvolid=5 (the top level as root)
+# Inside a chroot the mount table shows its root as '/', so the entry point
+# sees the layout of a real system. /usr, the pacman database, /dev, /proc
+# and /sys come from the VM.
+- name: Prepare
+  hosts: test_hosts
+  gather_facts: true
+
+  vars:
+    __prepare_disk_dir: '/var/lib/molecule-storage-subvolume'
+    __prepare_disk: '/var/lib/molecule-storage-subvolume/btrfs.img'
+    __prepare_top: '/run/molecule-storage-top'
+    # Test mounts go to an fstab of their own, the VM's stays untouched
+    __prepare_fstab: '/var/lib/molecule-storage-subvolume/fstab'
+    __prepare_roots:
+      - root: '/srv/chroot-snapper'
+        subvol: 'subvol=/@/.snapshots/1/snapshot'
+        atime: 'noatime'
+      - root: '/srv/chroot-plain'
+        subvol: 'subvol=/@plain'
+        atime: 'strictatime'
+      - root: '/srv/chroot-deep'
+        subvol: 'subvol=/images/101/subvol-101-disk-0'
+        atime: 'noatime'
+      - root: '/srv/chroot-top'
+        subvol: 'subvolid=5'
+        atime: 'noatime'
+
+  tasks:
+    #
+    # Package Cache
+    #
+
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      retries: 3
+      delay: 5
+
+    # A kernel upgrade removes the modules of the running kernel; loop and
+    # btrfs are loaded on demand, so boot the new kernel.
+    - name: Prepare | Check modules of the running kernel
+      ansible.builtin.stat:
+        path: '/usr/lib/modules/{{ ansible_facts["kernel"] }}'
+      register: __prepare_kernel_modules
+
+    - name: Prepare | Reboot into the upgraded kernel
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when: not __prepare_kernel_modules.stat.exists
+
+    # btrfs-progs for the fixtures and the verify step, e2fsprogs for
+    # lsattr; the chroots share /usr with the VM
+    - name: Prepare | Install BTRFS and attribute tools
+      ansible.builtin.package:
+        name:
+          - btrfs-progs
+          - e2fsprogs
+        state: present
+      retries: 3
+      delay: 5
+
+    #
+    # BTRFS Filesystem
+    #
+
+    - name: Prepare | Create test disk directory
+      ansible.builtin.file:
+        path: '{{ __prepare_disk_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Prepare | Create sparse disk image
+      ansible.builtin.command:
+        cmd: 'truncate --size 2G {{ __prepare_disk }}'
+        creates: '{{ __prepare_disk }}'
+
+    - name: Prepare | Find the loop device of the disk image
+      ansible.builtin.command:
+        argv: [losetup, --associated, '{{ __prepare_disk }}', --output, NAME, --noheadings]
+      register: __prepare_loop_existing
+      changed_when: false
+
+    # One loop device for all mounts: a second one would show the same
+    # filesystem UUID twice
+    - name: Prepare | Attach the disk image to a loop device
+      ansible.builtin.command:
+        argv: [losetup, --find, --show, '{{ __prepare_disk }}']
+      register: __prepare_loop_new
+      changed_when: true
+      when: __prepare_loop_existing.stdout | length == 0
+
+    - name: Prepare | Set loop device fact
+      ansible.builtin.set_fact:
+        __prepare_loop: >-
+          {{ __prepare_loop_existing.stdout | trim
+             if __prepare_loop_existing.stdout | length > 0
+             else __prepare_loop_new.stdout | trim }}
+
+    - name: Prepare | Create BTRFS filesystem on the loop device
+      community.general.filesystem:
+        fstype: btrfs
+        dev: '{{ __prepare_loop }}'
+
+    - name: Prepare | Create subvolumes
+      block:
+        - name: Prepare | Create top-level mount point
+          ansible.builtin.file:
+            path: '{{ __prepare_top }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Prepare | Mount top level  # noqa: command-instead-of-module
+          ansible.builtin.command:
+            argv: [mount, -t, btrfs, -o, subvolid=5, '{{ __prepare_loop }}', '{{ __prepare_top }}']
+          changed_when: true
+
+        # '@/.snapshots/1/snapshot' is the root of the snapper chroot, '@srv'
+        # a second mount inside it, '@plain' the root of the plain chroot,
+        # 'images/101/subvol-101-disk-0' the root of the deep chroot
+        - name: Prepare | Create subvolumes below the top level
+          ansible.builtin.command:
+            argv: [btrfs, subvolume, create, --parents, '{{ __prepare_top }}/{{ item }}']
+            creates: '{{ __prepare_top }}/{{ item }}'
+          loop:
+            - '@'
+            - '@/.snapshots'
+            - '@/.snapshots/1/snapshot'
+            - '@srv'
+            - '@plain'
+            - 'images/101/subvol-101-disk-0'
+            # Left behind below the container by an earlier run: reused
+            - '@/var/lib/storage-test/reuse'
+
+        # Owner, mode and data the reuse case must keep
+        - name: Prepare | Set owner and mode of the subvolume to reuse
+          ansible.builtin.file:
+            path: '{{ __prepare_top }}/@/var/lib/storage-test/reuse'
+            state: directory
+            owner: nobody
+            group: nobody
+            mode: '0750'
+
+        - name: Prepare | Put data into the subvolume to reuse
+          ansible.builtin.copy:
+            content: "kept\n"
+            dest: '{{ __prepare_top }}/@/var/lib/storage-test/reuse/data'
+            owner: nobody
+            group: nobody
+            mode: '0640'
+
+        # A plain directory where the conflict case would place its
+        # subvolume
+        - name: Prepare | Create a plain directory below the container
+          ansible.builtin.file:
+            path: '{{ __prepare_top }}/@/var/lib/storage-test/conflict'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        # Subvolume the old roles created: nested in the root snapshot
+        - name: Prepare | Create parent of the nested subvolume
+          ansible.builtin.file:
+            path: '{{ __prepare_top }}/@/.snapshots/1/snapshot/var/lib/storage-test'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Prepare | Create a subvolume nested in the root snapshot
+          ansible.builtin.command:
+            argv:
+              - btrfs
+              - subvolume
+              - create
+              - '{{ __prepare_top }}/@/.snapshots/1/snapshot/var/lib/storage-test/oldnested'
+            creates: '{{ __prepare_top }}/@/.snapshots/1/snapshot/var/lib/storage-test/oldnested'
+      always:
+        - name: Prepare | Unmount top level
+          ansible.builtin.command:
+            argv: [umount, '{{ __prepare_top }}']
+          changed_when: true
+          failed_when: false
+
+    #
+    # Chroots
+    #
+
+    - name: Prepare | Create chroot mount points
+      ansible.builtin.file:
+        path: '{{ item.root }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: '{{ __prepare_roots }}'
+      loop_control:
+        label: '{{ item.root }}'
+
+    # noatime and compress show that the options of the live root mount reach
+    # the fstab entries; the plain root runs with strictatime, which the
+    # mount table does not name
+    - name: Prepare | Mount the chroot roots
+      ansible.posix.mount:
+        path: '{{ item.root }}'
+        src: '{{ __prepare_loop }}'
+        fstype: btrfs
+        opts: '{{ item.atime }},compress=zstd:3,{{ item.subvol }}'
+        state: mounted
+        fstab: '{{ __prepare_fstab }}'
+      loop: '{{ __prepare_roots }}'
+      loop_control:
+        label: '{{ item.root }}'
+
+    - name: Prepare | Create chroot directories
+      ansible.builtin.file:
+        path: '{{ item.0.root }}/{{ item.1.path }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '{{ item.1.mode }}'
+      loop: >-
+        {{ __prepare_roots | product([
+             {'path': 'usr', 'mode': '0755'},
+             {'path': 'etc', 'mode': '0755'},
+             {'path': 'dev', 'mode': '0755'},
+             {'path': 'proc', 'mode': '0555'},
+             {'path': 'sys', 'mode': '0555'},
+             {'path': 'run', 'mode': '0755'},
+             {'path': 'tmp', 'mode': '1777'},
+             {'path': 'root', 'mode': '0700'},
+             {'path': 'var/lib/pacman', 'mode': '0755'},
+             {'path': 'var/log', 'mode': '0755'},
+             {'path': 'var/tmp', 'mode': '1777'},
+             {'path': 'srv', 'mode': '0755'},
+             {'path': 'mnt/tmpfs', 'mode': '0755'},
+             {'path': 'var/lib/storage-test', 'mode': '0755'}]) | list }}
+      loop_control:
+        label: '{{ item.0.root }}/{{ item.1.path }}'
+
+    - name: Prepare | Link the merged /usr directories
+      ansible.builtin.file:
+        path: '{{ item.0.root }}/{{ item.1.name }}'
+        src: '{{ item.1.target }}'
+        state: link
+        force: true
+        owner: root
+        group: root
+      loop: >-
+        {{ __prepare_roots | product([
+             {'name': 'bin', 'target': 'usr/bin'},
+             {'name': 'sbin', 'target': 'usr/bin'},
+             {'name': 'lib', 'target': 'usr/lib'},
+             {'name': 'lib64', 'target': 'usr/lib'}]) | list }}
+      loop_control:
+        label: '{{ item.0.root }}/{{ item.1.name }}'
+
+    - name: Prepare | Mount system directories into the chroots
+      ansible.posix.mount:
+        path: '{{ item.0.root }}/{{ item.1.path }}'
+        src: '{{ item.1.src }}'
+        fstype: '{{ item.1.fstype }}'
+        opts: '{{ item.1.opts }}'
+        state: mounted
+        fstab: '{{ __prepare_fstab }}'
+      loop: >-
+        {{ __prepare_roots | product([
+             {'path': 'usr', 'src': '/usr', 'fstype': 'none', 'opts': 'bind,ro'},
+             {'path': 'var/lib/pacman', 'src': '/var/lib/pacman', 'fstype': 'none', 'opts': 'bind,ro'},
+             {'path': 'dev', 'src': '/dev', 'fstype': 'none', 'opts': 'bind'},
+             {'path': 'proc', 'src': 'proc', 'fstype': 'proc', 'opts': 'nosuid,nodev,noexec'},
+             {'path': 'sys', 'src': '/sys', 'fstype': 'none', 'opts': 'bind'},
+             {'path': 'run', 'src': 'tmpfs', 'fstype': 'tmpfs', 'opts': 'mode=0755,size=16m'}]) | list }}
+      loop_control:
+        label: '{{ item.0.root }}/{{ item.1.path }}'
+
+    # Users, groups and the OS release of the VM; fstab is replaced below
+    - name: Prepare | Copy /etc into the chroots
+      ansible.builtin.command:
+        argv: [cp, -a, /etc/., '{{ item.root }}/etc/']
+        creates: '{{ item.root }}/etc/os-release'
+      loop: '{{ __prepare_roots }}'
+      loop_control:
+        label: '{{ item.root }}'
+
+    # ansible-core quotes the interpreter as one word, so a wrapper runs
+    # python inside the chroot
+    - name: Prepare | Install the chroot python wrappers
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          exec /usr/bin/chroot {{ item.root }} /usr/bin/python "$@"
+        dest: '/usr/local/bin/python-{{ item.root | basename }}'
+        owner: root
+        group: root
+        mode: '0755'
+      loop: '{{ __prepare_roots }}'
+      loop_control:
+        label: '{{ item.root }}'
+
+    - name: Prepare | Write the fstab of the other chroots
+      ansible.builtin.copy:
+        content: "# fstab of the {{ item }} chroot\n"
+        dest: '/srv/chroot-{{ item }}/etc/fstab'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - 'plain'
+        - 'deep'
+        - 'top'
+
+    # An entry of someone else for an empty directory, not mounted (noauto)
+    - name: Prepare | Write the snapper chroot fstab
+      ansible.builtin.copy:
+        content: |
+          # fstab of the snapper chroot
+          tmpfs /var/lib/storage-test/foreign tmpfs noauto,size=1m 0 0
+        dest: '/srv/chroot-snapper/etc/fstab'
+        owner: root
+        group: root
+        mode: '0644'
+
+    #
+    # Second Mount and Non-BTRFS Filesystem
+    #
+
+    - name: Prepare | Mount a second subvolume on /srv of the snapper chroot
+      ansible.posix.mount:
+        path: '/srv/chroot-snapper/srv'
+        src: '{{ __prepare_loop }}'
+        fstype: btrfs
+        opts: 'subvol=/@srv'
+        state: mounted
+        fstab: '{{ __prepare_fstab }}'
+
+    - name: Prepare | Mount a tmpfs into the snapper chroot
+      ansible.posix.mount:
+        path: '/srv/chroot-snapper/mnt/tmpfs'
+        src: tmpfs
+        fstype: tmpfs
+        opts: 'size=16m,mode=0755'
+        state: mounted
+        fstab: '{{ __prepare_fstab }}'
+
+    #
+    # Existing Directories
+    #
+
+    # Empty directories with the owner and mode a package would set, one
+    # for a subvolume below the container, one for a nested one
+    - name: Prepare | Create empty directories
+      ansible.builtin.file:
+        path: '/srv/chroot-snapper/var/lib/storage-test/{{ item }}'
+        state: directory
+        owner: nobody
+        group: nobody
+        mode: '2750'
+      loop:
+        - 'empty'
+        - 'emptynested'
+
+    - name: Prepare | Create empty directories for the foreign and conflict cases
+      ansible.builtin.file:
+        path: '/srv/chroot-snapper/var/lib/storage-test/{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - 'foreign'
+        - 'conflict'
+
+    - name: Prepare | Create a populated directory
+      ansible.builtin.file:
+        path: '/srv/chroot-snapper/var/lib/storage-test/populated'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # Only a dotfile, which counts as content as well
+    - name: Prepare | Put a dotfile into the populated directory
+      ansible.builtin.copy:
+        content: "data\n"
+        dest: '/srv/chroot-snapper/var/lib/storage-test/populated/.keep'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Prepare | Create symlink target
+      ansible.builtin.file:
+        path: '/srv/chroot-snapper/var/lib/storage-test/linktarget'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # A symlink where a subvolume below the container and a nested one would
+    # go; owner, mode and NoCOW must not reach the target
+    - name: Prepare | Link a directory
+      ansible.builtin.file:
+        src: '/var/lib/storage-test/linktarget'
+        dest: '/srv/chroot-snapper/var/lib/storage-test/{{ item }}'
+        state: link
+        # The target path is the one inside the chroot
+        force: true
+        owner: root
+        group: root
+      loop:
+        - 'link'
+        - 'nestedlink'

@@ -170,6 +170,75 @@ What changes on existing hosts:
   to a drop-in in `sshd_config.d`. The backup of the previous file shows
   what was there.
 
+### `aide`, `auditd`, `clamav`, `docker`, `fail2ban`, `podman` — data subvolumes survive a snapper rollback
+
+These roles now create the subvolume for their data directory through the
+shared entry point of `storage` (`tasks_from: subvolume.yml`). Earlier
+versions ran `btrfs subvolume create` on the mounted path. With a snapper
+rollback layout the root filesystem is a snapshot such as
+`@/.snapshots/<n>/snapshot`, so the subvolume ended up inside that snapshot:
+on `snapper rollback` it stays behind with the old snapshot, and the
+directory is empty on the restored system.
+
+A new subvolume on the root filesystem is now created below the container of
+the snapshots with the same relative path (`@/var/lib/docker`), at the top
+level when the root is a subvolume directly below it (`/@`), and mounted
+through fstab with the options of the root mount plus `nosuid,nodev`
+(`noexec` for `aide`, `auditd`, `clamav` and `fail2ban`; neither `nosuid` nor
+`nodev` for `docker` and `podman`, whose bind mounts and volumes inherit the
+options). Paths on other mounts, a deeper root subvolume (LXC, nspawn) and
+container guests keep a nested subvolume, and the `~/.cache` subvolume of
+`users` and the rootless storage of `podman` stay nested in the home.
+
+#### Required action
+
+- None on hosts without btrfs, and none for directories that are not a
+  subvolume yet: a populated directory is never converted.
+- A subvolume created by an earlier version inside the root snapshot keeps
+  working, and the role reports it on every run. Move it once by hand.
+
+  First check that the subvolume holds no subvolumes of its own: btrfs
+  snapshots are not recursive, so nested subvolumes would arrive as empty
+  directories. `btrfs subvolume list -o /var/lib/docker` must print nothing.
+  Docker with the btrfs storage driver (`docker info --format
+  '{{.Driver}}'` shows `btrfs`) and podman with the btrfs driver keep every
+  image layer as a subvolume; for them the steps below do not apply. Export
+  the data or re-pull the images, or switch to the `overlay2`/`overlay`
+  driver first.
+
+  For `docker` (the other roles work the same way with their directory:
+  `aide` `/var/lib/aide`, `auditd` `/var/log/audit`, `clamav`
+  `/var/lib/clamav`, `fail2ban` `/var/lib/fail2ban`, `podman`
+  `/var/lib/containers/storage`). Stop what writes to it: `auditd` refuses
+  `systemctl stop` (`RefuseManualStop=yes`), use `service auditd stop` or
+  `auditctl --signal stop`; `podman` has no service, stop all containers
+  with `podman stop --all` (and the `podman.socket` if used).
+
+  ```bash
+  systemctl stop docker.socket docker.service
+  mv /var/lib/docker /var/lib/docker.old
+  # Snapshot the old subvolume below the container; no data is copied
+  mount -o subvolid=5 UUID=$(findmnt -n -o UUID /) /mnt
+  findmnt -n -o FSROOT /    # e.g. /@/.snapshots/1/snapshot: container /@
+  mkdir -p /mnt/@/var/lib
+  btrfs subvolume snapshot /var/lib/docker.old /mnt/@/var/lib/docker
+  umount /mnt
+  ```
+
+  Then run only the install part of the role (`--tags docker:install`), which
+  does not start the service: it finds the subvolume below the container,
+  writes the fstab entry and mounts it. Start the service
+  (`systemctl start docker.socket docker.service`; `service auditd start`;
+  `podman start <container>` for each stopped container) and check that it
+  sees its data (`findmnt /var/lib/docker`, images and
+  containers listed) before you delete the old subvolume with
+  `btrfs subvolume delete /var/lib/docker.old`.
+  With a plain subvolume as root (`/@`), the container is the top level:
+  snapshot to `/mnt/var/lib/docker` instead.
+- Hosts whose subvolume layout and fstab are managed by hand set
+  `storage_subvolumes_enabled: false`; the roles then only create the
+  directory and set NoCOW.
+
 ## v3.2.7 - 2026-12-03
 
 ### `clamav` — clamd listens on `clamav_socket` on Arch Linux and Debian

@@ -1,78 +1,19 @@
 ---
-# Subvolume + NoCOW for audit log directory
+# Subvolume + NoCOW for the audit log directory, through the shared entry
+# point of marcstraube.common.storage
 
-# failed_when: false — stat may fail if path does not exist yet
-- name: BTRFS | Check if audit log parent filesystem is BTRFS
-  ansible.builtin.command:
-    cmd: stat -f -c %T {{ (auditd_log_file | dirname) | dirname }}
-  register: __auditd_fstype
-  changed_when: false
-  check_mode: false
-  failed_when: false
-
-- name: BTRFS | Set BTRFS detection fact
-  ansible.builtin.set_fact:
-    __auditd_is_btrfs: "{{ __auditd_fstype.stdout | default('') == 'btrfs' }}"
-
-# failed_when: false — returns rc=1 when path is not a subvolume (expected)
-- name: BTRFS | Check if audit log directory is already a BTRFS subvolume
-  ansible.builtin.command:
-    cmd: btrfs subvolume show {{ auditd_log_file | dirname }}
-  register: __auditd_subvol_check
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __auditd_is_btrfs | bool
-
-- name: BTRFS | Check if audit log directory exists and has content
-  ansible.builtin.find:
-    paths: '{{ auditd_log_file | dirname }}'
-    file_type: any
-  register: __auditd_dir_contents
-  when:
-    - __auditd_is_btrfs | bool
-    - __auditd_subvol_check.rc != 0
-
-- name: BTRFS | Create BTRFS subvolume for audit log directory
-  when:
-    - __auditd_is_btrfs | bool
-    - __auditd_subvol_check.rc != 0
-    - __auditd_dir_contents.matched == 0
-  block:
-    - name: BTRFS | Remove empty audit log directory for subvolume creation
-      ansible.builtin.file:
-        path: '{{ auditd_log_file | dirname }}'
-        state: absent
-
-    - name: BTRFS | Create BTRFS subvolume
-      ansible.builtin.command:
-        cmd: btrfs subvolume create {{ auditd_log_file | dirname }}
-      changed_when: true
-
-    - name: BTRFS | Set ownership on subvolume
-      ansible.builtin.file:
-        path: '{{ auditd_log_file | dirname }}'
-        owner: root
-        group: '{{ auditd_log_group }}'
-        mode: '0700'
-        state: directory
-
-- name: BTRFS | Check NoCOW attribute on audit log directory
-  ansible.builtin.command:
-    cmd: lsattr -d {{ auditd_log_file | dirname }}
-  register: __auditd_lsattr
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __auditd_is_btrfs | bool
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: BTRFS | Set NoCOW attribute on audit log directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: '{{ auditd_log_file | dirname }}'
-    state: directory
-    attributes: '+C'
-  when:
-    - __auditd_is_btrfs | bool
-    - "'C' not in (__auditd_lsattr.stdout | default(''))"
+- name: BTRFS | Create subvolume for the audit log directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - auditd
+        - auditd:install
+  vars:
+    storage_subvolume_path: '{{ auditd_log_file | dirname }}'
+    storage_subvolume_owner: 'root'
+    storage_subvolume_group: '{{ auditd_log_group }}'
+    storage_subvolume_mode: '0700'
+    storage_subvolume_nocow: true
+    storage_subvolume_noexec: true

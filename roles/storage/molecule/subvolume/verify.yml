@@ -1,0 +1,942 @@
+---
+- name: Verify — Chroot hosts
+  hosts: test_hosts
+  gather_facts: false
+
+  tasks:
+    - name: Verify | Add the chroots as hosts
+      ansible.builtin.add_host:
+        name: '{{ item.name }}'
+        groups:
+          - chroot_hosts
+        ansible_connection: ssh
+        ansible_host: '{{ ansible_host }}'
+        ansible_port: '{{ ansible_port }}'
+        ansible_user: '{{ ansible_user }}'
+        ansible_become: true
+        ansible_ssh_private_key_file: '{{ ansible_ssh_private_key_file }}'
+        ansible_ssh_common_args: '{{ ansible_ssh_common_args }}'
+        ansible_pipelining: true
+        ansible_python_interpreter: '/usr/local/bin/python-{{ item.root | basename }}'
+      loop:
+        - name: 'snapper-root'
+          root: '/srv/chroot-snapper'
+        - name: 'deep-root'
+          root: '/srv/chroot-deep'
+        - name: 'top-root'
+          root: '/srv/chroot-top'
+      loop_control:
+        label: '{{ item.name }}'
+      changed_when: false
+
+#
+# Check Mode and Failure Paths
+#
+# Run inside the snapper chroot before the assertions below, which also
+# check that none of them changed anything.
+#
+
+- name: Verify — Check mode and failure paths
+  hosts: snapper-root
+  gather_facts: true
+
+  tasks:
+    - name: Verify | Run the entry point in check mode on a missing directory  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/checkmode'
+        storage_subvolume_nocow: true
+
+    - name: Verify | Assert check mode decided on a subvolume below the container
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'toplevel'
+          - __storage_subvolume_name == '/@/var/lib/storage-test/checkmode'
+          - __storage_subvolume_opts is search('(^|,)subvol=/@/var/lib/storage-test/checkmode$')
+        fail_msg: >-
+          check mode decided on {{ __storage_subvolume_action }}
+          ({{ __storage_subvolume_name | default('') }}), expected a subvolume
+          below the container
+
+    - name: Verify | Run the entry point in check mode on another mount  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/srv/checkmode'
+
+    - name: Verify | Assert check mode decided on a nested subvolume
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'nested'
+        fail_msg: 'check mode decided on {{ __storage_subvolume_action }} for /srv/checkmode, expected nested'
+
+    - name: Verify | Run the entry point in check mode on the old nested subvolume  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/oldnested'
+
+    - name: Verify | Assert the decision on the old nested subvolume
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'subvolume'
+          - __storage_subvolume_root_kind == 'snapper'
+        fail_msg: >-
+          the old nested subvolume: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}, path
+          {{ __storage_subvolume_real }}
+
+    - name: Verify | Run the entry point in check mode on the foreign fstab entry  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/foreign'
+
+    - name: Verify | Assert the decision on the foreign fstab entry
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'fstab'
+        fail_msg: >-
+          the foreign fstab entry: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}, path
+          {{ __storage_subvolume_real }}
+
+    - name: Verify | Run the entry point in check mode on the populated directory  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/populated'
+
+    - name: Verify | Assert the decision on the populated directory
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'populated'
+        fail_msg: >-
+          the populated directory: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}, path
+          {{ __storage_subvolume_real }}
+
+    - name: Verify | Run the entry point in check mode on doubled and trailing slashes  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test//root/'
+
+    - name: Verify | Assert the decision on doubled and trailing slashes
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_real == '/var/lib/storage-test/root'
+          - __storage_subvolume_action == 'subvolume'
+        fail_msg: >-
+          doubled and trailing slashes: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}, path
+          {{ __storage_subvolume_real }}
+
+    - name: Verify | Run the entry point in check mode on a path with a space on another mount  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/srv/space dir'
+
+    - name: Verify | Assert the decision on a path with a space on another mount
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'nested'
+        fail_msg: >-
+          a path with a space on another mount: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}, path
+          {{ __storage_subvolume_real }}
+
+    - name: Verify | Stat the check mode paths
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      register: __verify_checkmode_stat
+      loop:
+        - '/var/lib/storage-test/checkmode'
+        - '/srv/checkmode'
+        - '/srv/space dir'
+
+    - name: Verify | Assert check mode created nothing
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: 'check mode created {{ item.item }}'
+      loop: '{{ __verify_checkmode_stat.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # A plain directory sits where the subvolume would go below '@'
+    - name: Verify | Run the entry point against a conflict below the container
+      block:
+        - name: Verify | Include the entry point for the conflict case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: '/var/lib/storage-test/conflict'
+
+        - name: Verify | Fail when the conflict was not detected
+          ansible.builtin.set_fact:
+            __verify_conflict_msg: 'not detected'
+      rescue:
+        - name: Verify | Record the conflict message
+          ansible.builtin.set_fact:
+            __verify_conflict_msg: '{{ ansible_failed_result.msg }}'
+
+    - name: Verify | Assert the conflict stopped the run with its message
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_conflict_msg is search('/@/var/lib/storage-test/conflict exists below the root
+            container, but is not a subvolume')
+          - __verify_conflict_msg is search('fstab was not changed')
+        fail_msg: 'conflict case: {{ __verify_conflict_msg }}'
+
+    # chown fails after the subvolume was created below '@': the script
+    # deletes it again, so no later run reuses a half-made subvolume
+    - name: Verify | Run the entry point with an owner that does not exist
+      block:
+        - name: Verify | Include the entry point with an owner that does not exist  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: '/var/lib/storage-test/badowner'
+            storage_subvolume_owner: 'no-such-user-563'
+
+        - name: Verify | Record the accepted owner
+          ansible.builtin.set_fact:
+            __verify_badowner_msg: 'accepted'
+      rescue:
+        - name: Verify | Record the failure for the owner
+          ansible.builtin.set_fact:
+            __verify_badowner_msg: '{{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }}'
+
+    - name: Verify | Assert the owner that does not exist stopped the run
+      ansible.builtin.assert:
+        that:
+          - __verify_badowner_msg is search('no-such-user-563')
+        fail_msg: 'unknown owner: {{ __verify_badowner_msg }}'
+
+    - name: Verify | Run the entry point with a space
+      block:
+        - name: Verify | Include the entry point with a space  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: '/var/lib/storage test'
+
+        - name: Verify | Record the accepted path with a space
+          ansible.builtin.set_fact:
+            __verify_input_msgs: "{{ __verify_input_msgs | default([]) + ['accepted /var/lib/storage test'] }}"
+      rescue:
+        - name: Verify | Record the message for a space
+          ansible.builtin.set_fact:
+            __verify_input_msgs: '{{ __verify_input_msgs | default([]) + [ansible_failed_result.msg] }}'
+
+    - name: Verify | Run the entry point with a '..' segment
+      block:
+        - name: Verify | Include the entry point with a '..' segment  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: '/var/lib/storage-test/../checkmode'
+
+        - name: Verify | Record the accepted path with a '..' segment
+          ansible.builtin.set_fact:
+            __verify_input_msgs: >-
+              {{ __verify_input_msgs | default([]) + ['accepted /var/lib/storage-test/../checkmode'] }}
+      rescue:
+        - name: Verify | Record the message for a '..' segment
+          ansible.builtin.set_fact:
+            __verify_input_msgs: '{{ __verify_input_msgs | default([]) + [ansible_failed_result.msg] }}'
+
+    - name: Verify | Run the entry point with a comma
+      block:
+        - name: Verify | Include the entry point with a comma  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: '/var/lib/storage,test'
+
+        - name: Verify | Record the accepted path with a comma
+          ansible.builtin.set_fact:
+            __verify_input_msgs: "{{ __verify_input_msgs | default([]) + ['accepted /var/lib/storage,test'] }}"
+      rescue:
+        - name: Verify | Record the message for a comma
+          ansible.builtin.set_fact:
+            __verify_input_msgs: '{{ __verify_input_msgs | default([]) + [ansible_failed_result.msg] }}'
+
+    - name: Verify | Run the entry point with a relative path
+      block:
+        - name: Verify | Include the entry point with a relative path  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: subvolume.yml
+          vars:
+            storage_subvolume_path: 'var/lib/storage-test'
+
+        - name: Verify | Record the accepted path with a relative path
+          ansible.builtin.set_fact:
+            __verify_input_msgs: "{{ __verify_input_msgs | default([]) + ['accepted var/lib/storage-test'] }}"
+      rescue:
+        - name: Verify | Record the message for a relative path
+          ansible.builtin.set_fact:
+            __verify_input_msgs: '{{ __verify_input_msgs | default([]) + [ansible_failed_result.msg] }}'
+
+    # '..' and a relative path are never valid; a space or a comma only
+    # where the path would go into fstab
+    - name: Verify | Assert every invalid path was rejected with its message
+      ansible.builtin.assert:
+        that:
+          - __verify_input_msgs | length == 4
+          - __verify_input_msgs[1] is search('must be an absolute path below /')
+          - __verify_input_msgs[3] is search('must be an absolute path below /')
+          - __verify_input_msgs[0] is search('may only contain the characters')
+          - __verify_input_msgs[2] is search('may only contain the characters')
+        fail_msg: 'invalid paths: {{ __verify_input_msgs | to_json }}'
+
+- name: Verify — Check mode on a deeper root and the top level as root
+  hosts: deep-root:top-root
+  gather_facts: true
+
+  tasks:
+    - name: Verify | Run the entry point in check mode  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+        apply:
+          check_mode: true
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/checkmode'
+
+    - name: Verify | Assert check mode decided on a nested subvolume
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'nested'
+          - __storage_subvolume_root_kind == inventory_hostname | replace('-root', '')
+        fail_msg: >-
+          {{ inventory_hostname }}: action {{ __storage_subvolume_action }}, root
+          {{ __storage_subvolume_root_kind | default('') }}
+
+#
+# Assertions from the VM
+#
+
+- name: Verify
+  hosts: test_hosts
+  gather_facts: false
+
+  vars:
+    __verify_snapper: '/srv/chroot-snapper'
+    __verify_plain: '/srv/chroot-plain'
+    __verify_deep: '/srv/chroot-deep'
+    __verify_topchroot: '/srv/chroot-top'
+    __verify_disk: '/var/lib/molecule-storage-subvolume/btrfs.img'
+    __verify_top: '/run/molecule-storage-verify'
+
+  tasks:
+    #
+    # Test Environment
+    #
+
+    - name: Verify | Read the chroot root mounts
+      ansible.builtin.command:
+        argv: [findmnt, --json, --output, 'UUID,FSTYPE,FSROOT,OPTIONS', --mountpoint, '{{ item }}']
+      register: __verify_roots
+      changed_when: false
+      loop:
+        - '{{ __verify_snapper }}'
+        - '{{ __verify_plain }}'
+        - '{{ __verify_snapper }}/mnt/tmpfs'
+        - '{{ __verify_deep }}'
+        - '{{ __verify_topchroot }}'
+
+    - name: Verify | Set root mount facts
+      ansible.builtin.set_fact:
+        __verify_snapper_root: '{{ (__verify_roots.results[0].stdout | from_json).filesystems[0] }}'
+        __verify_plain_root: '{{ (__verify_roots.results[1].stdout | from_json).filesystems[0] }}'
+        __verify_tmpfs: '{{ (__verify_roots.results[2].stdout | from_json).filesystems[0] }}'
+        __verify_deep_root: '{{ (__verify_roots.results[3].stdout | from_json).filesystems[0] }}'
+        __verify_top_root: '{{ (__verify_roots.results[4].stdout | from_json).filesystems[0] }}'
+
+    - name: Verify | Assert the chroots have the expected layouts
+      ansible.builtin.assert:
+        that:
+          - __verify_snapper_root.fstype == 'btrfs'
+          - __verify_snapper_root.fsroot == '/@/.snapshots/1/snapshot'
+          - __verify_plain_root.fsroot == '/@plain'
+          - __verify_tmpfs.fstype == 'tmpfs'
+          - __verify_deep_root.fsroot == '/images/101/subvol-101-disk-0'
+          - __verify_top_root.fsroot == '/'
+          - "'noatime' in __verify_snapper_root.options.split(',')"
+          - "'compress=zstd:3' in __verify_snapper_root.options.split(',')"
+        fail_msg: >-
+          prepare.yml did not set up the chroots:
+          {{ __verify_roots.results | map(attribute='stdout') | join(' ') }}
+
+    #
+    # Directories
+    #
+
+    - name: Verify | Stat the test paths
+      ansible.builtin.stat:
+        path: '{{ item.path }}'
+        follow: false
+        get_checksum: false
+      register: __verify_stat
+      loop:
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/root'
+          subvolume: true
+          owner: 'root'
+          group: 'nobody'
+          mode: '0710'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/empty'
+          subvolume: true
+          owner: 'nobody'
+          group: 'nobody'
+          mode: '2750'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/norm'
+          subvolume: true
+          owner: 'root'
+          group: 'root'
+          mode: '0750'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/containers'
+          subvolume: true
+          mode: '0700'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/emptynested'
+          subvolume: true
+          owner: 'nobody'
+          group: 'nobody'
+          mode: '2750'
+        # Reused as prepare.yml left it, not with the owner and mode passed
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/reuse'
+          subvolume: true
+          owner: 'nobody'
+          group: 'nobody'
+          mode: '0750'
+        # The symlinks pointed here with owner nobody and mode 0700
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/linktarget'
+          subvolume: false
+          owner: 'root'
+          group: 'root'
+          mode: '0755'
+        - path: '{{ __verify_deep }}/var/lib/storage-test/deep'
+          subvolume: true
+          owner: 'root'
+          group: 'nobody'
+          mode: '0750'
+        - path: '{{ __verify_topchroot }}/var/lib/storage-test/top'
+          subvolume: true
+          owner: 'root'
+          group: 'nobody'
+          mode: '0750'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/populated'
+          subvolume: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/foreign'
+          subvolume: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/oldnested'
+          subvolume: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/cache'
+          subvolume: true
+          owner: 'nobody'
+          group: 'nobody'
+          mode: '0700'
+        - path: '{{ __verify_snapper }}/srv/nested'
+          subvolume: true
+          owner: 'nobody'
+          group: 'nobody'
+          mode: '0750'
+        - path: '{{ __verify_snapper }}/var/log/storage-test-nocow'
+          subvolume: false
+          mode: '0750'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/switchoff'
+          subvolume: false
+          mode: '0750'
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/conflict'
+          subvolume: false
+        - path: '{{ __verify_plain }}/var/lib/storage-test/plain'
+          subvolume: true
+          owner: 'root'
+          group: 'root'
+          mode: '0700'
+      loop_control:
+        label: '{{ item.path }}'
+
+    # Inode 256 is the root of a BTRFS subvolume
+    - name: Verify | Assert subvolumes, plain directories, owner and mode
+      ansible.builtin.assert:
+        that:
+          - item.stat.isdir
+          - not item.stat.islnk
+          - (item.stat.inode == 256) == item.item.subvolume
+          - item.item.owner is not defined or item.stat.pw_name == item.item.owner
+          - item.item.group is not defined or item.stat.gr_name == item.item.group
+          - item.item.mode is not defined or item.stat.mode == item.item.mode
+        fail_msg: >-
+          {{ item.item.path }}: inode {{ item.stat.inode | default('missing') }},
+          {{ item.stat.pw_name | default('') }}:{{ item.stat.gr_name | default('') }}
+          {{ item.stat.mode | default('') }}; expected subvolume
+          {{ item.item.subvolume }}
+          {{ item.item.owner | default('') }}:{{ item.item.group | default('') }}
+          {{ item.item.mode | default('') }}
+      loop: '{{ __verify_stat.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    - name: Verify | Stat the paths the entry point must leave alone
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      register: __verify_untouched
+      loop:
+        - '{{ __verify_snapper }}/var/lib/storage-test/populated/.keep'
+        - '{{ __verify_snapper }}/var/lib/storage-test/link'
+        - '{{ __verify_snapper }}/var/lib/storage-test/linktarget'
+        - '{{ __verify_snapper }}/mnt/tmpfs/data'
+        - '{{ __verify_snapper }}/var/lib/storage-test-missing'
+        - '{{ __verify_snapper }}/var/lib/storage-test/badowner'
+        - '{{ __verify_snapper }}/var/lib/storage-test/nestedlink'
+        - '{{ __verify_snapper }}/var/lib/storage-test/reuse/data'
+
+    - name: Verify | Assert populated, symlinked, non-BTRFS and parentless paths are untouched
+      ansible.builtin.assert:
+        that:
+          - __verify_untouched.results[0].stat.exists
+          - __verify_untouched.results[1].stat.islnk
+          - __verify_untouched.results[1].stat.lnk_target == '/var/lib/storage-test/linktarget'
+          - __verify_untouched.results[2].stat.inode != 256
+          - not __verify_untouched.results[3].stat.exists
+          - not __verify_untouched.results[4].stat.exists
+          - not __verify_untouched.results[5].stat.exists
+          - __verify_untouched.results[6].stat.islnk
+          - __verify_untouched.results[6].stat.lnk_target == '/var/lib/storage-test/linktarget'
+          - __verify_untouched.results[7].stat.exists
+          - __verify_untouched.results[7].stat.pw_name == 'nobody'
+        fail_msg: 'the entry point changed a path it must leave alone'
+
+    - name: Verify | List the directories that must stay empty
+      ansible.builtin.find:
+        paths: '{{ item }}'
+        file_type: any
+        hidden: true
+      register: __verify_empty
+      loop:
+        - '{{ __verify_snapper }}/var/lib/storage-test/foreign'
+        - '{{ __verify_snapper }}/var/lib/storage-test/conflict'
+
+    - name: Verify | Assert the foreign and conflict directories are untouched
+      ansible.builtin.assert:
+        that:
+          - item.matched == 0
+        fail_msg: '{{ item.item }} gained content'
+      loop: '{{ __verify_empty.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    #
+    # NoCOW
+    #
+
+    - name: Verify | Read attributes
+      ansible.builtin.command:
+        argv: [lsattr, -d, '{{ item.path }}']
+      register: __verify_lsattr
+      changed_when: false
+      loop:
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/root'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/empty'
+          nocow: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/populated'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/oldnested'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/cache'
+          nocow: false
+        - path: '{{ __verify_snapper }}/srv/nested'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/log/storage-test-nocow'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/switchoff'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/foreign'
+          nocow: false
+        - path: '{{ __verify_plain }}/var/lib/storage-test/plain'
+          nocow: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/linktarget'
+          nocow: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/emptynested'
+          nocow: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/reuse'
+          nocow: false
+        - path: '{{ __verify_deep }}/var/lib/storage-test/deep'
+          nocow: true
+        - path: '{{ __verify_topchroot }}/var/lib/storage-test/top'
+          nocow: true
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Verify | Assert the NoCOW attribute
+      ansible.builtin.assert:
+        that:
+          - ('C' in item.stdout.split(' ') | first) == item.item.nocow
+        fail_msg: '{{ item.item.path }}: attributes {{ item.stdout }}, NoCOW expected {{ item.item.nocow }}'
+      loop: '{{ __verify_lsattr.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    #
+    # fstab and Mounts
+    #
+
+    - name: Verify | Read the chroot fstab files
+      ansible.builtin.slurp:
+        src: '{{ item }}/etc/fstab'
+      register: __verify_fstab
+      loop:
+        - '{{ __verify_snapper }}'
+        - '{{ __verify_plain }}'
+        - '{{ __verify_deep }}'
+        - '{{ __verify_topchroot }}'
+
+    # Entries by mount point; the options are those of the live root mount
+    # without the subvolume selection, plus the security options of the call
+    # and the subvolume below the container
+    - name: Verify | Set fstab entries
+      ansible.builtin.set_fact:
+        __verify_fstab_lines:
+          - >-
+            {{ (__verify_fstab.results[0].content | b64decode).splitlines()
+               | reject('match', '^ *(#|$)') | list }}
+          - >-
+            {{ (__verify_fstab.results[1].content | b64decode).splitlines()
+               | reject('match', '^ *(#|$)') | list }}
+          - >-
+            {{ (__verify_fstab.results[2].content | b64decode).splitlines()
+               | reject('match', '^ *(#|$)') | list }}
+          - >-
+            {{ (__verify_fstab.results[3].content | b64decode).splitlines()
+               | reject('match', '^ *(#|$)') | list }}
+        __verify_snapper_opts: >-
+          {{ __verify_snapper_root.options.split(',')
+             | reject('match', '^(subvol|subvolid)=') | list }}
+        __verify_plain_opts: >-
+          {{ __verify_plain_root.options.split(',')
+             | reject('match', '^(subvol|subvolid)=') | list }}
+
+    # Entries looked up by mount point; the options are those of the live
+    # root mount without the subvolume selection, plus the security options
+    # of the call and the subvolume below the container
+    - name: Verify | Assert the snapper chroot fstab
+      ansible.builtin.assert:
+        that:
+          - __verify_fstab_lines[0] | length == 6
+          - __verify_fstab_lines[0][0] == 'tmpfs /var/lib/storage-test/foreign tmpfs noauto,size=1m 0 0'
+          - __verify_line | length == 6
+          - __verify_line[0] == 'UUID=' ~ __verify_snapper_root.uuid
+          - __verify_line[2] == 'btrfs'
+          - __verify_line[4:] == ['0', '0']
+          - __verify_line[3].split(',') | sort
+            == (__verify_snapper_opts + item.opts + ['subvol=/@' ~ item.path]) | unique | sort
+        fail_msg: >-
+          snapper chroot fstab for {{ item.path }}: {{ __verify_fstab_lines[0] | to_json }},
+          root options {{ __verify_snapper_root.options }}
+      vars:
+        __verify_line: >-
+          {{ (__verify_fstab_lines[0] | select('search', ' ' ~ item.path ~ ' btrfs ')
+              | first | default('')).split(' ') }}
+      loop:
+        - path: '/var/lib/storage-test/root'
+          opts: ['nosuid', 'nodev', 'noexec']
+        - path: '/var/lib/storage-test/empty'
+          opts: ['nosuid', 'nodev']
+        - path: '/var/lib/storage-test/norm'
+          opts: ['nosuid', 'nodev']
+        - path: '/var/lib/storage-test/containers'
+          opts: []
+        - path: '/var/lib/storage-test/reuse'
+          opts: ['nosuid', 'nodev']
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Verify | Assert the plain chroot fstab
+      ansible.builtin.assert:
+        that:
+          - __verify_fstab_lines[1] | length == 1
+          - __verify_fstab_lines[1][0].split(' ')[:3]
+            == ['UUID=' ~ __verify_plain_root.uuid, '/var/lib/storage-test/plain', 'btrfs']
+          # the mount table shows no atime mode for strictatime, the line
+          # must name it
+          - __verify_plain_opts | select('in', ['relatime', 'noatime', 'strictatime']) | list == []
+          - __verify_fstab_lines[1][0].split(' ')[3].split(',') | sort
+            == (__verify_plain_opts + ['strictatime', 'nosuid', 'nodev', 'subvol=/var/lib/storage-test/plain'])
+               | unique | sort
+        fail_msg: >-
+          plain chroot fstab: {{ __verify_fstab_lines[1] | to_json }},
+          root options {{ __verify_plain_root.options }}
+
+    - name: Verify | Assert no fstab entry for a deeper root or the top level as root
+      ansible.builtin.assert:
+        that:
+          - __verify_fstab_lines[2] | length == 0
+          - __verify_fstab_lines[3] | length == 0
+        fail_msg: 'deep {{ __verify_fstab_lines[2] | to_json }}, top {{ __verify_fstab_lines[3] | to_json }}'
+
+    - name: Verify | Read the mounts of the new subvolumes
+      ansible.builtin.command:
+        argv: [findmnt, --json, --output, 'FSROOT,OPTIONS', --mountpoint, '{{ item.path }}']
+      register: __verify_mounts
+      changed_when: false
+      loop:
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/root'
+          fsroot: '/@/var/lib/storage-test/root'
+          noexec: true
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/empty'
+          fsroot: '/@/var/lib/storage-test/empty'
+          noexec: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/norm'
+          fsroot: '/@/var/lib/storage-test/norm'
+          noexec: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/containers'
+          fsroot: '/@/var/lib/storage-test/containers'
+          noexec: false
+          nosuid: false
+          nodev: false
+        - path: '{{ __verify_snapper }}/var/lib/storage-test/reuse'
+          fsroot: '/@/var/lib/storage-test/reuse'
+          noexec: false
+        # strictatime: the mount table names no atime mode
+        - path: '{{ __verify_plain }}/var/lib/storage-test/plain'
+          fsroot: '/var/lib/storage-test/plain'
+          noexec: false
+          atime: []
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Verify | Assert the subvolumes are mounted from below the container
+      ansible.builtin.assert:
+        that:
+          - (item.stdout | from_json).filesystems | length == 1
+          - (item.stdout | from_json).filesystems[0].fsroot == item.item.fsroot
+          - >-
+            ('nosuid' in (item.stdout | from_json).filesystems[0].options.split(','))
+            == item.item.nosuid | default(true)
+          - >-
+            ('nodev' in (item.stdout | from_json).filesystems[0].options.split(','))
+            == item.item.nodev | default(true)
+          - ('noexec' in (item.stdout | from_json).filesystems[0].options.split(',')) == item.item.noexec
+          # the atime mode of the root reaches the mount: noatime from the
+          # snapper root, strictatime from the plain root
+          - >-
+            (item.stdout | from_json).filesystems[0].options.split(',')
+            | select('in', ['relatime', 'noatime']) | list
+            == item.item.atime | default(['noatime'])
+        fail_msg: '{{ item.item.path }}: {{ item.stdout }}'
+      loop: '{{ __verify_mounts.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    # Nested subvolumes, plain directories and the paths left alone are no
+    # mount points
+    - name: Verify | Check the paths that must not be mounted
+      ansible.builtin.command:
+        argv: [mountpoint, -q, '{{ item }}']
+      register: __verify_not_mounted
+      changed_when: false
+      failed_when: __verify_not_mounted.rc == 0
+      loop:
+        - '{{ __verify_snapper }}/var/lib/storage-test/populated'
+        - '{{ __verify_snapper }}/var/lib/storage-test/foreign'
+        - '{{ __verify_snapper }}/var/lib/storage-test/oldnested'
+        - '{{ __verify_snapper }}/var/lib/storage-test/cache'
+        - '{{ __verify_snapper }}/var/lib/storage-test/conflict'
+        - '{{ __verify_snapper }}/srv/nested'
+        - '{{ __verify_snapper }}/var/log/storage-test-nocow'
+        - '{{ __verify_snapper }}/var/lib/storage-test/switchoff'
+        - '{{ __verify_snapper }}/var/lib/storage-test/emptynested'
+        - '{{ __verify_deep }}/var/lib/storage-test/deep'
+        - '{{ __verify_topchroot }}/var/lib/storage-test/top'
+
+    #
+    # Top Level
+    #
+
+    - name: Verify | Inspect the top level
+      block:
+        - name: Verify | Find the loop device of the disk image
+          ansible.builtin.command:
+            argv: [losetup, --associated, '{{ __verify_disk }}', --output, NAME, --noheadings]
+          register: __verify_loop
+          changed_when: false
+
+        - name: Verify | Create top-level mount point
+          ansible.builtin.file:
+            path: '{{ __verify_top }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Verify | Mount top level  # noqa: command-instead-of-module
+          ansible.builtin.command:
+            argv: [mount, -t, btrfs, -o, subvolid=5, '{{ __verify_loop.stdout | trim }}', '{{ __verify_top }}']
+          changed_when: true
+
+        - name: Verify | Stat paths below the top level
+          ansible.builtin.stat:
+            path: '{{ __verify_top }}/{{ item.path }}'
+            follow: false
+            get_checksum: false
+          register: __verify_top_stat
+          loop:
+            - path: '@/var/lib/storage-test/root'
+              state: 'subvolume'
+            - path: '@/var/lib/storage-test/empty'
+              state: 'subvolume'
+            - path: 'var/lib/storage-test/plain'
+              state: 'subvolume'
+            - path: '@/var/lib/storage-test/conflict'
+              state: 'directory'
+            - path: '@/var/lib/storage-test/populated'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/foreign'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/cache'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/checkmode'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/oldnested'
+              state: 'missing'
+            - path: 'var/lib/storage-test/root'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/norm'
+              state: 'subvolume'
+            - path: '@/var/lib/storage-test/containers'
+              state: 'subvolume'
+            - path: '@/var/lib/storage-test/reuse'
+              state: 'subvolume'
+            - path: '@/var/lib/storage-test/emptynested'
+              state: 'missing'
+            # Deleted again after chown failed
+            - path: '@/var/lib/storage-test/badowner'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/link'
+              state: 'missing'
+            - path: '@/var/lib/storage-test/nestedlink'
+              state: 'missing'
+            # Never in the image store of the host or next to the guest root
+            - path: 'images/101/var'
+              state: 'missing'
+            - path: 'images/var'
+              state: 'missing'
+            - path: 'var/lib/storage-test/deep'
+              state: 'missing'
+            # The top level is the root of the top chroot
+            - path: 'var/lib/storage-test/top'
+              state: 'subvolume'
+          loop_control:
+            label: '{{ item.path }}'
+
+        - name: Verify | Assert subvolumes below the container and nothing else
+          ansible.builtin.assert:
+            that:
+              - >-
+                ('missing' if not item.stat.exists
+                 else 'subvolume' if item.stat.isdir and item.stat.inode == 256
+                 else 'directory') == item.item.state
+            fail_msg: '{{ item.item.path }} below the top level is not {{ item.item.state }}'
+          loop: '{{ __verify_top_stat.results }}'
+          loop_control:
+            label: '{{ item.item.path }}'
+
+        # Data written to the mounted subvolume lives below '@', outside the
+        # root snapshot: a snapshot of the root shows only the empty mount
+        # point, so the data survives a snapper rollback.
+        - name: Verify | Write a file into the mounted subvolume
+          ansible.builtin.copy:
+            content: "state\n"
+            dest: '{{ __verify_snapper }}/var/lib/storage-test/root/molecule-file'
+            owner: root
+            group: root
+            mode: '0600'
+
+        - name: Verify | Create snapshot directory
+          ansible.builtin.file:
+            path: '{{ __verify_top }}/@/.snapshots/2'
+            state: directory
+            owner: root
+            group: root
+            mode: '0750'
+
+        - name: Verify | Snapshot the root as snapper would
+          ansible.builtin.command:
+            argv:
+              - btrfs
+              - subvolume
+              - snapshot
+              - -r
+              - '{{ __verify_top }}/@/.snapshots/1/snapshot'
+              - '{{ __verify_top }}/@/.snapshots/2/snapshot'
+            creates: '{{ __verify_top }}/@/.snapshots/2/snapshot'
+
+        - name: Verify | List the mount point in the root snapshot
+          ansible.builtin.find:
+            paths: '{{ __verify_top }}/@/.snapshots/2/snapshot/var/lib/storage-test/root'
+            file_type: any
+            hidden: true
+          register: __verify_snapshot_content
+
+        - name: Verify | Stat the file below the container
+          ansible.builtin.stat:
+            path: '{{ __verify_top }}/@/var/lib/storage-test/root/molecule-file'
+          register: __verify_container_file
+
+        - name: Verify | Assert the data stays out of the root snapshot
+          ansible.builtin.assert:
+            that:
+              - __verify_snapshot_content.matched == 0
+              - __verify_container_file.stat.exists
+            fail_msg: 'the subvolume data is part of the root snapshot or missing below the container'
+      always:
+        - name: Verify | Delete the root snapshot
+          ansible.builtin.command:
+            argv: [btrfs, subvolume, delete, '{{ __verify_top }}/@/.snapshots/2/snapshot']
+            removes: '{{ __verify_top }}/@/.snapshots/2/snapshot'
+
+        - name: Verify | Remove the test file
+          ansible.builtin.file:
+            path: '{{ __verify_snapper }}/var/lib/storage-test/root/molecule-file'
+            state: absent
+
+        - name: Verify | Unmount top level
+          ansible.builtin.command:
+            argv: [umount, '{{ __verify_top }}']
+          changed_when: true
+          failed_when: false

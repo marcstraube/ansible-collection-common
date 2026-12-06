@@ -1,0 +1,682 @@
+---
+#
+# Subvolume
+#
+# Shared entry point for other roles: turns one data directory into a BTRFS
+# subvolume and sets its NoCOW attribute. Called through include_role with
+# `tasks_from: subvolume.yml` and the storage_subvolume_* inputs (see the
+# README, section Subvolumes for Other Roles).
+#
+# Only a missing or empty directory becomes a subvolume; a populated one is
+# left alone and reported, data is never moved. Placement follows the
+# rollback behavior of the mount that holds the path:
+#   root filesystem, snapper snapshot as root ('<c>/.snapshots/<n>/snapshot')
+#     a subvolume below the container <c>, next to .snapshots, with the same
+#     relative path ('<c>/var/lib/docker'), mounted through fstab
+#   root filesystem, subvolume directly below the top level as root ('/@')
+#     a subvolume at the top level with the same relative path
+#     ('/var/lib/docker'), mounted through fstab
+#   any other mount, the top level or a deeper subvolume as root (LXC,
+#   nspawn, container images), a container guest, or storage_subvolume_nested
+#     a subvolume nested in place, which snapshots of that mount skip
+#
+# Everything the call creates gets its owner, group, mode and NoCOW
+# attribute before it becomes reachable at the path, so a symlink swapped in
+# by the owner of the parent directory is never followed.
+#
+
+# The absolute path keeps the lookup in this role: a relative 'vars' also
+# searches the calling role, whose RedHat-9.yml would win over RedHat.yml.
+- name: Subvolume | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - '{{ role_path }}/vars'
+
+# Callers run on every host, also without BTRFS, so only what no path may
+# be is checked here. The characters an fstab line allows are asserted
+# where one is built.
+- name: Subvolume | Assert inputs
+  ansible.builtin.assert:
+    that:
+      - storage_subvolume_path is string
+      - storage_subvolume_owner is string
+      - storage_subvolume_owner is match(__storage_subvolume_name_regex)
+      - storage_subvolume_group is string
+      - storage_subvolume_group is match(__storage_subvolume_name_regex)
+      - storage_subvolume_mode is string
+      - storage_subvolume_mode is match('^([0-7]{3,4})?\Z')
+    fail_msg: >-
+      storage subvolume entry point: storage_subvolume_path must be a string,
+      owner and group user or group names or IDs (or empty), and the mode a
+      quoted octal string such as '0750' (or empty).
+    quiet: true
+
+# '/srv/docker/' and '/home/jdoe//.cache' name the same directories as
+# '/srv/docker' and '/home/jdoe/.cache'
+- name: Subvolume | Normalize the path
+  ansible.builtin.set_fact:
+    __storage_subvolume_path: >-
+      {{ storage_subvolume_path
+         | regex_replace('/{2,}', '/')
+         | regex_replace('(?<=.)/\Z', '') }}
+
+- name: Subvolume | Assert the path
+  ansible.builtin.assert:
+    that:
+      - __storage_subvolume_path is match('^/[^/]')
+      - __storage_subvolume_path is not search('(^|/)\.{1,2}(/|\Z)')
+      - __storage_subvolume_path is not search('[\n\r\x00]')
+    fail_msg: >-
+      storage subvolume entry point: storage_subvolume_path
+      '{{ storage_subvolume_path }}' must be an absolute path below / without
+      '.' or '..' segments.
+    quiet: true
+
+#
+# Probes
+#
+# Read-only, so they also run in check mode and --check shows the decision
+# a real run would take.
+#
+
+# Symlinks in the parent path are resolved, so the mount lookup, the
+# relative path below the container and the fstab line use the real path.
+- name: Subvolume | Resolve the parent directory
+  ansible.builtin.command:
+    argv:
+      - realpath
+      - -e
+      - --
+      - '{{ __storage_subvolume_path | dirname }}'
+  register: __storage_subvolume_parent
+  changed_when: false
+  # Exits 1 when the parent directory does not exist
+  failed_when: __storage_subvolume_parent.rc not in [0, 1]
+  check_mode: false
+
+- name: Subvolume | Set real path
+  ansible.builtin.set_fact:
+    __storage_subvolume_real: >-
+      {{ ((__storage_subvolume_parent.stdout | regex_replace('/$', ''))
+          ~ '/' ~ (__storage_subvolume_path | basename))
+         if __storage_subvolume_parent.rc == 0 else '' }}
+
+- name: Subvolume | Check the directory
+  ansible.builtin.stat:
+    path: '{{ __storage_subvolume_real }}'
+    follow: false
+    get_attributes: false
+    get_checksum: false
+    get_mime: false
+  register: __storage_subvolume_stat
+  when: __storage_subvolume_real | length > 0
+
+# All mounts; the one holding the path is the longest mount point that is a
+# prefix of it. 'findmnt --target' cannot be used: it walks up the path by
+# device number, and every BTRFS subvolume has a device number of its own.
+- name: Subvolume | Read the mount table
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - --json
+      - --list
+      - --output
+      - TARGET,FSTYPE,UUID,FSROOT,OPTIONS
+  register: __storage_subvolume_mounts
+  changed_when: false
+  check_mode: false
+  when: __storage_subvolume_real | length > 0
+
+- name: Subvolume | Set mount facts
+  ansible.builtin.set_fact:
+    __storage_subvolume_mount: >-
+      {%- set ns = namespace(mount={}) -%}
+      {%- if __storage_subvolume_real | length > 0 -%}
+      {%- for fs in (__storage_subvolume_mounts.stdout | from_json).filesystems -%}
+      {%- if fs.target == '/'
+             or __storage_subvolume_real == fs.target
+             or __storage_subvolume_real.startswith(fs.target ~ '/') -%}
+      {#- The later of two mounts on the same target is the visible one -#}
+      {%- if fs.target | length >= (ns.mount.target | default('')) | length -%}
+      {%- set ns.mount = fs -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.mount }}
+    __storage_subvolume_exists: >-
+      {{ __storage_subvolume_stat.stat.exists | default(false) }}
+    __storage_subvolume_is_dir: >-
+      {{ (__storage_subvolume_stat.stat.isdir | default(false))
+         and not (__storage_subvolume_stat.stat.islnk | default(false)) }}
+
+# Inode 256 is the root of every BTRFS subvolume. Unlike 'btrfs subvolume
+# show' this needs no btrfs-progs, so an existing subvolume is never taken
+# for a plain directory.
+- name: Subvolume | Set directory state
+  ansible.builtin.set_fact:
+    __storage_subvolume_btrfs: "{{ __storage_subvolume_mount.fstype | default('') == 'btrfs' }}"
+    __storage_subvolume_state: >-
+      {{ 'noparent' if __storage_subvolume_real | length == 0
+         else 'missing' if not __storage_subvolume_exists | bool
+         else 'other' if not __storage_subvolume_is_dir | bool
+         else 'subvolume' if __storage_subvolume_mount.fstype | default('') == 'btrfs'
+                             and __storage_subvolume_stat.stat.inode == 256
+         else 'mountpoint' if __storage_subvolume_mount.target == __storage_subvolume_real
+         else 'directory' }}
+
+- name: Subvolume | Check whether the directory has content
+  ansible.builtin.command:
+    argv:
+      - find
+      - '{{ __storage_subvolume_real }}'
+      - -mindepth
+      - '1'
+      - -maxdepth
+      - '1'
+      - -print
+      - -quit
+  register: __storage_subvolume_content
+  changed_when: false
+  check_mode: false
+  when:
+    - __storage_subvolume_btrfs | bool
+    - __storage_subvolume_state == 'directory'
+
+# An entry for the path in fstab that is not mounted belongs to someone
+# else; the role never writes a second one.
+- name: Subvolume | Check fstab for the path
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - --fstab
+      - --noheadings
+      - --output
+      - SOURCE
+      - --mountpoint
+      - '{{ __storage_subvolume_real }}'
+  register: __storage_subvolume_fstab
+  changed_when: false
+  # Exits 1 when fstab has no entry for the path
+  failed_when: __storage_subvolume_fstab.rc not in [0, 1]
+  check_mode: false
+  when:
+    - __storage_subvolume_btrfs | bool
+    - __storage_subvolume_state in ['missing', 'directory']
+
+#
+# Decision
+#
+
+# How the mount holding the path came to be its root decides the placement:
+#   snapper  snapper snapshot as root          subvolume below the container
+#   plain    subvolume below the top level     subvolume at the top level
+#   top      the top level as root             nested in place
+#   deep     any deeper subvolume as root      nested in place, reported
+#   guest    container guest                   nested in place, reported
+#   other    not the root filesystem           nested in place
+- name: Subvolume | Classify the root of the mount
+  ansible.builtin.set_fact:
+    __storage_subvolume_root_kind: >-
+      {%- set mount = __storage_subvolume_mount -%}
+      {%- if mount.target | default('') != '/' -%}
+      other
+      {%- elif ansible_facts['virtualization_role'] | default('') == 'guest'
+               and ansible_facts['virtualization_type'] | default('')
+                   in __storage_subvolume_guest_types -%}
+      guest
+      {%- elif mount.fsroot | default('/') == '/' -%}
+      top
+      {%- elif mount.fsroot is match(__storage_subvolume_snapper_regex) -%}
+      snapper
+      {%- elif mount.fsroot is match(__storage_subvolume_plain_regex) -%}
+      plain
+      {%- else -%}
+      deep
+      {%- endif -%}
+
+- name: Subvolume | Decide on the action
+  ansible.builtin.set_fact:
+    __storage_subvolume_dir_state: >-
+      {{ 'populated' if __storage_subvolume_content.stdout | default('') | length > 0
+         else 'empty' if __storage_subvolume_state == 'directory'
+         else __storage_subvolume_state }}
+    __storage_subvolume_action: >-
+      {%- set state = 'populated' if __storage_subvolume_content.stdout | default('') | length > 0
+                      else 'empty' if __storage_subvolume_state == 'directory'
+                      else __storage_subvolume_state -%}
+      {%- if not __storage_btrfs_supported | bool
+             or not __storage_subvolume_btrfs | bool
+             or state in ['noparent', 'other', 'mountpoint'] -%}
+      none
+      {%- elif not (storage_subvolumes_enabled | bool and storage_subvolume_create | bool) -%}
+      directory
+      {%- elif state in ['subvolume', 'populated'] -%}
+      {{ state }}
+      {%- elif __storage_subvolume_fstab.rc | default(1) == 0 -%}
+      fstab
+      {%- elif __storage_subvolume_root_kind in ['snapper', 'plain']
+               and not storage_subvolume_nested | bool -%}
+      toplevel
+      {%- else -%}
+      nested
+      {%- endif -%}
+
+# Root filesystem: the container is the directory holding '.snapshots' of a
+# snapper snapshot as root, otherwise the top level. The options of the live
+# root mount become the fstab options, without the subvolume selection and
+# the security options, which the inputs set. The mount table names the
+# atime mode only for relatime and noatime; without either the root runs
+# with strictatime, which the line must name, or the kernel picks relatime.
+- name: Subvolume | Build the subvolume below the root container
+  ansible.builtin.set_fact:
+    __storage_subvolume_container: >-
+      {{ (__storage_subvolume_mount.fsroot
+          | regex_search('^(.*)/\.snapshots/[0-9]+/snapshot$', '\1')
+          | default([''], true)
+          | first) }}
+    __storage_subvolume_root_options: >-
+      {{ (__storage_subvolume_mount.options | default('')).split(',') }}
+    __storage_subvolume_options: >-
+      {{ ((__storage_subvolume_mount.options | default('')).split(',')
+          | reject('match', '^(subvol|subvolid)=')
+          | reject('in', __storage_subvolume_dropped_options)
+          | list)
+         + ([] if (__storage_subvolume_mount.options | default('')).split(',')
+                  | select('in', ['relatime', 'noatime', 'strictatime']) | list
+            else ['strictatime'])
+         + (['nosuid'] if storage_subvolume_nosuid | bool else [])
+         + (['nodev'] if storage_subvolume_nodev | bool else [])
+         + (['noexec'] if storage_subvolume_noexec | bool else []) }}
+  when: __storage_subvolume_action == 'toplevel'
+
+- name: Subvolume | Set fstab entry of the subvolume
+  ansible.builtin.set_fact:
+    __storage_subvolume_name: '{{ __storage_subvolume_container ~ __storage_subvolume_real }}'
+    __storage_subvolume_src: 'UUID={{ __storage_subvolume_mount.uuid | default("", true) }}'
+    __storage_subvolume_opts: >-
+      {{ (__storage_subvolume_options
+          + ['subvol=' ~ __storage_subvolume_container ~ __storage_subvolume_real])
+         | join(',') }}
+  when: __storage_subvolume_action == 'toplevel'
+
+# Nothing is written unless every part of the fstab line is well-formed:
+# a space or comma from the live mount table would shift the fields or
+# options of the line.
+- name: Subvolume | Assert the fstab entry
+  ansible.builtin.assert:
+    that:
+      - __storage_subvolume_mount.uuid | default('', true) is match(__storage_subvolume_uuid_regex)
+      - __storage_subvolume_name is match(__storage_subvolume_path_regex)
+      - __storage_subvolume_name is not search('(^|/)\.{1,2}(/|\Z)')
+      - __storage_subvolume_opts is match(__storage_subvolume_options_regex)
+      - "'ro' not in __storage_subvolume_root_options"
+    fail_msg: >-
+      {{ __storage_subvolume_real }} lies on the root filesystem, but the
+      fstab entry for a subvolume below the root container cannot be built
+      safely from the live root mount (UUID
+      '{{ __storage_subvolume_mount.uuid | default('', true) }}', root
+      subvolume '{{ __storage_subvolume_mount.fsroot }}', options
+      '{{ __storage_subvolume_mount.options }}'). The root must be mounted
+      read-write, and the path and the root subvolume may only contain the
+      characters [A-Za-z0-9_.@+-]. Nothing was changed. Create the subvolume by hand, or set
+      storage_subvolumes_enabled to false for this host.
+    quiet: true
+  when: __storage_subvolume_action == 'toplevel'
+
+#
+# Report
+#
+
+- name: Subvolume | Report a populated directory
+  ansible.builtin.debug:
+    msg: >-
+      {{ __storage_subvolume_real }} already holds data and stays a plain
+      directory; data is never moved. See the storage README, section
+      Subvolumes for Other Roles, for moving it onto a subvolume.
+  when: __storage_subvolume_action == 'populated'
+
+- name: Subvolume | Report a subvolume inside the root subvolume
+  ansible.builtin.debug:
+    msg: >-
+      {{ __storage_subvolume_real }} is a subvolume nested in the root
+      subvolume {{ __storage_subvolume_mount.fsroot }}; a rollback of the
+      root leaves it behind. MIGRATION.md of marcstraube.common (section
+      storage subvolumes) describes moving it next to the root subvolume.
+  when:
+    - __storage_subvolume_action == 'subvolume'
+    - __storage_subvolume_root_kind | default('') in ['snapper', 'plain']
+    - not storage_subvolume_nested | bool
+
+- name: Subvolume | Report a root without a known placement
+  ansible.builtin.debug:
+    msg: >-
+      {{ __storage_subvolume_real }} lies on a root filesystem mounted from
+      {{ __storage_subvolume_mount.fsroot
+         ~ (' in a container guest' if __storage_subvolume_root_kind == 'guest' else '') }},
+      which is neither a snapper snapshot nor a subvolume directly below the
+      top level; the subvolume is nested in place and snapshots of the root
+      skip it. Set storage_subvolumes_enabled to false to keep a plain
+      directory.
+  when:
+    - __storage_subvolume_action == 'nested'
+    - __storage_subvolume_root_kind | default('') in ['deep', 'guest']
+
+- name: Subvolume | Report an fstab entry of someone else
+  ansible.builtin.debug:
+    msg: >-
+      fstab has an entry for {{ __storage_subvolume_real }}
+      ({{ __storage_subvolume_fstab.stdout | trim }}) that is not mounted; the
+      directory is left alone. Mount it, or remove the entry to let the role
+      create the subvolume.
+  when: __storage_subvolume_action == 'fstab'
+
+# A real run reports these steps as changed; check mode skips the commands,
+# so the plan is reported here instead.
+- name: Subvolume | Report the planned subvolume in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would create the subvolume ' ~ __storage_subvolume_name
+          ~ ' (or reuse it) and mount it on ' ~ __storage_subvolume_real
+          ~ ' through fstab: ' ~ __storage_subvolume_src ~ ' '
+          ~ __storage_subvolume_real ~ ' btrfs ' ~ __storage_subvolume_opts ~ ' 0 0')
+         if __storage_subvolume_action == 'toplevel'
+         else ('Would turn ' ~ __storage_subvolume_real
+               ~ ' into a subvolume nested in place') }}
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - __storage_subvolume_action in ['toplevel', 'nested']
+
+#
+# Create
+#
+
+- name: Subvolume | Set ownership facts
+  ansible.builtin.set_fact:
+    __storage_subvolume_owner: >-
+      {{ storage_subvolume_owner
+         if storage_subvolume_owner | length > 0
+         else (__storage_subvolume_stat.stat.uid | string)
+         if __storage_subvolume_dir_state == 'empty' else '' }}
+    __storage_subvolume_group: >-
+      {{ storage_subvolume_group
+         if storage_subvolume_group | length > 0
+         else (__storage_subvolume_stat.stat.gid | string)
+         if __storage_subvolume_dir_state == 'empty' else '' }}
+    __storage_subvolume_mode: >-
+      {{ storage_subvolume_mode
+         if storage_subvolume_mode | length > 0
+         else __storage_subvolume_stat.stat.mode
+         if __storage_subvolume_dir_state == 'empty' else '' }}
+
+# btrfs-progs creates subvolumes, e2fsprogs ships chattr and lsattr
+- name: Subvolume | Install btrfs-progs and e2fsprogs
+  ansible.builtin.package:
+    name: '{{ __storage_subvolume_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+  vars:
+    __storage_subvolume_packages: >-
+      {{ (([__storage_btrfs_package]
+           if __storage_subvolume_action in ['toplevel', 'nested'] else [])
+          + ([__storage_ext4_package]
+             if storage_subvolume_nocow | bool
+                and __storage_subvolume_action
+                    in ['directory', 'subvolume', 'populated', 'toplevel', 'nested']
+             else []))
+         | select | list }}
+  when: __storage_subvolume_packages | length > 0
+
+# The top level (subvolid=5) is mounted below a private directory in /run
+# with the options of the fstab line. A new subvolume gets its owner, mode
+# and NoCOW attribute there, before it is mounted on the path. It is then
+# mounted once more with the complete line (source, options, subvol=), so a
+# line that does not mount is never written. A subvolume this run created
+# is deleted again unless every step succeeded, so a later run never reuses
+# a half-made one. An existing subvolume at that place is reused unchanged
+# (a mount that got lost, a rollback to a snapshot without the fstab entry);
+# anything else there stops the run without a change.
+- name: Subvolume | Create the subvolume below the root container
+  ansible.builtin.shell:
+    cmd: |
+      set -o errexit -o nounset -o pipefail
+      top=$(mktemp -d /run/storage-subvolume.XXXXXX)
+      check=$(mktemp -d /run/storage-subvolume.XXXXXX)
+      target=''
+      created=0
+      finished=0
+      cleanup() {
+        umount "$check" 2>/dev/null || true
+        if [ "$created" = 1 ] && [ "$finished" = 0 ]; then
+          btrfs subvolume delete "$target" >/dev/null 2>&1 || true
+        fi
+        umount "$top" 2>/dev/null || true
+        rmdir "$check" "$top"
+      }
+      trap cleanup EXIT
+      if ! mount -t btrfs -o "$OPTIONS,subvolid=5" "$SOURCE" "$top"; then
+        echo 'mountfail'
+        exit 0
+      fi
+      target="$top$SUBVOLUME"
+      if [ -e "$target" ] || [ -L "$target" ]; then
+        if [ -L "$target" ] || [ ! -d "$target" ] \
+          || [ "$(stat -c %i "$target")" != 256 ]; then
+          echo 'conflict'
+          exit 0
+        fi
+        result=exists
+      else
+        mkdir -p "$(dirname "$target")"
+        if [ "$(realpath -e "$(dirname "$target")")" != "$(dirname "$target")" ]; then
+          echo 'conflict'
+          exit 0
+        fi
+        btrfs subvolume create "$target" >/dev/null
+        created=1
+        # chown clears setuid and setgid, so the mode comes last
+        if [ -n "$OWNER" ]; then chown -h -- "$OWNER" "$target"; fi
+        if [ -n "$GROUP" ]; then chgrp -h -- "$GROUP" "$target"; fi
+        if [ -n "$MODE" ]; then chmod -- "$MODE" "$target"; fi
+        if [ "$NOCOW" = true ]; then chattr +C -- "$target"; fi
+        result=created
+      fi
+      if ! mount -t btrfs -o "$OPTIONS,subvol=$SUBVOLUME" "$SOURCE" "$check"; then
+        echo "testfail-$result"
+        exit 0
+      fi
+      finished=1
+      echo "$result"
+    executable: /bin/bash
+  environment:
+    SOURCE: '{{ __storage_subvolume_src }}'
+    OPTIONS: '{{ __storage_subvolume_options | join(",") }}'
+    SUBVOLUME: '{{ __storage_subvolume_name }}'
+    OWNER: '{{ __storage_subvolume_owner }}'
+    GROUP: '{{ __storage_subvolume_group }}'
+    MODE: '{{ __storage_subvolume_mode }}'
+    NOCOW: '{{ storage_subvolume_nocow | bool | lower }}'
+  register: __storage_subvolume_toplevel
+  changed_when: __storage_subvolume_toplevel.stdout == 'created'
+  when: __storage_subvolume_action == 'toplevel'
+
+- name: Subvolume | Report a failed mount of the root filesystem
+  ansible.builtin.fail:
+    msg: >-
+      {{ ('The top level of the root filesystem (' ~ __storage_subvolume_src
+          ~ ', subvolid=5) could not be mounted with the options '
+          ~ (__storage_subvolume_options | join(',')))
+         if __storage_subvolume_toplevel.stdout == 'mountfail'
+         else ('The subvolume ' ~ __storage_subvolume_name
+               ~ ' could not be mounted with the fstab options '
+               ~ __storage_subvolume_opts
+               ~ ('; it was deleted again'
+                  if __storage_subvolume_toplevel.stdout == 'testfail-created'
+                  else '; the existing subvolume was kept')) }};
+      {{ __storage_subvolume_real }} was left alone and fstab was not
+      changed. Set storage_subvolume_nested to true for this path to nest
+      the subvolume in place, or storage_subvolumes_enabled to false for
+      this host to keep plain directories.
+  when: >-
+    __storage_subvolume_toplevel.stdout | default('') == 'mountfail'
+    or __storage_subvolume_toplevel.stdout | default('') is match('testfail-')
+
+- name: Subvolume | Report a conflict below the root container
+  ansible.builtin.fail:
+    msg: >-
+      {{ __storage_subvolume_name }} exists below the root container, but is
+      not a subvolume; {{ __storage_subvolume_real }} was left alone and
+      fstab was not changed. Move it aside and run the role again.
+  when: __storage_subvolume_toplevel.stdout | default('') == 'conflict'
+
+# Only a missing mount point is created; an empty directory stays as it is.
+- name: Subvolume | Create the mount point  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: '{{ __storage_subvolume_real }}'
+    state: directory
+    follow: false
+    owner: '{{ __storage_subvolume_owner | default(omit, true) }}'
+    group: '{{ __storage_subvolume_group | default(omit, true) }}'
+    mode: '{{ __storage_subvolume_mode | default(omit, true) }}'
+  when:
+    - __storage_subvolume_action == 'toplevel'
+    - __storage_subvolume_dir_state == 'missing'
+
+- name: Subvolume | Mount the subvolume and persist it in fstab
+  ansible.posix.mount:
+    path: '{{ __storage_subvolume_real }}'
+    src: '{{ __storage_subvolume_src }}'
+    fstype: btrfs
+    opts: '{{ __storage_subvolume_opts }}'
+    state: mounted
+  notify: Reload systemd units for storage subvolumes
+  when: __storage_subvolume_action == 'toplevel'
+
+# The parent directory may belong to a user (~/.cache), who can rename and
+# replace entries in it at any time. The subvolume is therefore created in a
+# private directory (root, 0700) inside the parent and gets its owner, mode
+# and NoCOW attribute there; every step works relative to that directory,
+# which the user can neither enter nor move to another parent. A final
+# rename puts it on the path: rename(2) replaces an empty directory
+# atomically and refuses a populated one, a file or a symlink.
+- name: Subvolume | Create the subvolume in place
+  ansible.builtin.shell:
+    cmd: |
+      set -o errexit -o nounset -o pipefail
+      cd -P -- "$PARENT"
+      if [ "$(pwd -P)" != "$PARENT" ] || [ -L "./$NAME" ] \
+        || { [ -e "./$NAME" ] && [ ! -d "./$NAME" ]; }; then
+        echo 'conflict'
+        exit 0
+      fi
+      tmp=$(mktemp -d ./.storage-subvolume.XXXXXX)
+      tmp=${tmp#./}
+      cd -P -- "$tmp"
+      cleanup() {
+        if [ -d ./new ]; then
+          btrfs subvolume delete ./new >/dev/null 2>&1 || true
+        fi
+        cd .. && rmdir -- "$tmp" 2>/dev/null || true
+      }
+      trap cleanup EXIT
+      btrfs subvolume create ./new >/dev/null
+      # chown clears setuid and setgid, so the mode comes last
+      if [ -n "$OWNER" ]; then chown -h -- "$OWNER" ./new; fi
+      if [ -n "$GROUP" ]; then chgrp -h -- "$GROUP" ./new; fi
+      if [ -n "$MODE" ]; then chmod -- "$MODE" ./new; fi
+      if [ "$NOCOW" = true ]; then chattr +C -- ./new; fi
+      mv -T -- ./new "../$NAME"
+      echo 'created'
+    executable: /bin/bash
+  environment:
+    PARENT: '{{ __storage_subvolume_real | dirname }}'
+    NAME: '{{ __storage_subvolume_real | basename }}'
+    OWNER: '{{ __storage_subvolume_owner }}'
+    GROUP: '{{ __storage_subvolume_group }}'
+    MODE: '{{ __storage_subvolume_mode }}'
+    NOCOW: '{{ storage_subvolume_nocow | bool | lower }}'
+  register: __storage_subvolume_nested_result
+  changed_when: __storage_subvolume_nested_result.stdout == 'created'
+  when: __storage_subvolume_action == 'nested'
+
+- name: Subvolume | Report a change of the path during the creation
+  ansible.builtin.fail:
+    msg: >-
+      {{ __storage_subvolume_real }} changed while the subvolume was created
+      and was left alone. Check it and run the role again.
+  when: __storage_subvolume_nested_result.stdout | default('') == 'conflict'
+
+# A subvolume made below the private top-level mount or in the private
+# directory carries the SELinux label of where it was made, not the policy
+# label of its path (container_var_lib_t, virt_image_t, ...). restorecon
+# comes with policycoreutils, which every SELinux policy package requires.
+- name: Subvolume | Restore the SELinux label of the new subvolume
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - --
+      - '{{ __storage_subvolume_real }}'
+  changed_when: true
+  when:
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+    - >-
+      __storage_subvolume_toplevel.stdout | default('') == 'created'
+      or __storage_subvolume_nested_result.stdout | default('') == 'created'
+
+# storage_subvolume_create false or storage_subvolumes_enabled false: only
+# a missing directory is created.
+- name: Subvolume | Create the directory  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: '{{ __storage_subvolume_real }}'
+    state: directory
+    follow: false
+    owner: '{{ storage_subvolume_owner | default(omit, true) }}'
+    group: '{{ storage_subvolume_group | default(omit, true) }}'
+    mode: '{{ storage_subvolume_mode | default(omit, true) }}'
+  when:
+    - __storage_subvolume_action == 'directory'
+    - __storage_subvolume_dir_state == 'missing'
+
+#
+# NoCOW
+#
+# Applies to files created afterwards; existing files keep copy-on-write.
+#
+
+- name: Subvolume | Check the NoCOW attribute
+  ansible.builtin.command:
+    argv:
+      - lsattr
+      - -d
+      - '{{ __storage_subvolume_real }}'
+  register: __storage_subvolume_lsattr
+  changed_when: false
+  check_mode: false
+  # The directory does not exist yet in check mode
+  failed_when: false
+  when:
+    - storage_subvolume_nocow | bool
+    - __storage_subvolume_action in ['directory', 'subvolume', 'populated', 'toplevel', 'nested']
+
+# Only sets the attribute; owner and mode stay with the task or package
+# that creates the directory. A subvolume created in this run already has
+# it, except in check mode.
+- name: Subvolume | Set the NoCOW attribute  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: '{{ __storage_subvolume_real }}'
+    state: directory
+    follow: false
+    attributes: '+C'
+  when:
+    - storage_subvolume_nocow | bool
+    - __storage_subvolume_action in ['directory', 'subvolume', 'populated', 'toplevel', 'nested']
+    - "'C' not in (__storage_subvolume_lsattr.stdout | default('')).split(' ') | first"
