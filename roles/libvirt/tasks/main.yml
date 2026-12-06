@@ -20,6 +20,18 @@
     - libvirt
     - libvirt:install
 
+- name: Main | Include BTRFS tasks
+  ansible.builtin.include_tasks:
+    file: btrfs.yml
+    apply:
+      tags:
+        - libvirt
+        - libvirt:install
+  when: libvirt_enabled | bool
+  tags:
+    - libvirt
+    - libvirt:install
+
 - name: Main | Import configure tasks
   ansible.builtin.import_tasks: configure.yml
   when: libvirt_enabled | bool

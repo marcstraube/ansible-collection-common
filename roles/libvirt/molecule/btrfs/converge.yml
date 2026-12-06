@@ -1,0 +1,41 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars:
+    libvirt_enabled: true
+
+  tasks:
+    # Empty image directory the packages create on the BTRFS filesystem
+    - name: Converge | Include libvirt role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    # Empty custom image directory: keeps its owner and mode
+    - name: Converge | Include libvirt role for a custom image directory  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        libvirt_images_dir: '/var/lib/libvirt/custom'
+
+    # Image directory that already holds an image: left alone and reported
+    - name: Converge | Include libvirt role for a populated image directory  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        libvirt_images_dir: '/var/lib/libvirt/populated'
+
+    - name: Converge | Assert the populated image directory was reported
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_action == 'populated'
+        fail_msg: 'populated image directory: action {{ __storage_subvolume_action }}'
+
+    # Missing image directory of a pool with <cow state='yes'/>
+    - name: Converge | Include libvirt role with copy-on-write kept  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        libvirt_images_dir: '/var/lib/libvirt/cow'
+        libvirt_images_dir_nocow: false

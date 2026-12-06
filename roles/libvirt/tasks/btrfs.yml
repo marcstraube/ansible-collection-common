@@ -1,0 +1,34 @@
+---
+# Subvolume + NoCOW for the image directory of the default storage pool,
+# through the shared entry point of marcstraube.common.storage
+
+- name: BTRFS | Create subvolume for the libvirt image directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - libvirt
+        - libvirt:install
+  vars:
+    storage_subvolume_path: '{{ libvirt_images_dir }}'
+    # The owner and mode of the packages apply to their path only; another
+    # directory keeps those of the empty directory that is replaced
+    storage_subvolume_owner: "{{ __libvirt_images_dir_owner if __libvirt_images_dir_is_package | bool else '' }}"
+    storage_subvolume_group: "{{ __libvirt_images_dir_group if __libvirt_images_dir_is_package | bool else '' }}"
+    storage_subvolume_mode: "{{ __libvirt_images_dir_mode if __libvirt_images_dir_is_package | bool else '' }}"
+    storage_subvolume_nocow: '{{ libvirt_images_dir_nocow }}'
+    # QEMU reads and writes the images, it never executes or maps them as code
+    storage_subvolume_noexec: true
+
+# The entry point leaves a populated directory alone; the steps to move the
+# images differ from other data directories, as running guests keep their
+# disks open even with the daemons stopped.
+- name: BTRFS | Report images outside a subvolume
+  ansible.builtin.debug:
+    msg: >-
+      {{ libvirt_images_dir }} already holds images and stays a plain
+      directory. To move them onto a subvolume, shut down the guests whose
+      disks live there first (stopping the libvirt daemons does not stop
+      them), then follow the libvirt README, section Notes, BTRFS.
+  when: __storage_subvolume_action | default('') == 'populated'
