@@ -1,7 +1,9 @@
 ---
 # Subvolume + NoCOW for one rootless user's container storage
-# (~/.local/share/containers), mirroring btrfs.yml for graphroot. A nested
-# subvolume is excluded from snapshots of the home subvolume.
+# (~/.local/share/containers) through the shared entry point of
+# marcstraube.common.storage, like btrfs.yml for graphroot. The subvolume is
+# nested in place, also when the home lies on the root filesystem: a nested
+# subvolume is excluded from snapshots of the home.
 # Included per user from rootless.yml with loop_var __podman_rootless_user.
 
 - name: Rootless BTRFS | Look up home directory
@@ -32,6 +34,8 @@
       {{ __podman_rootless_user_graphroot.rc == 0
          and (__podman_rootless_storage ~ '/storage') not in __podman_rootless_user_graphroot.stdout }}
 
+# The entry point needs the parent directory; a missing one is created with
+# the user's ownership, only on a BTRFS home.
 - name: Rootless BTRFS | Check if home filesystem is BTRFS
   ansible.builtin.command:
     cmd: stat -f -c %T {{ __podman_rootless_home }}
@@ -42,80 +46,40 @@
   failed_when: false
   when: not __podman_rootless_custom_graphroot | bool
 
-- name: Rootless BTRFS | Set BTRFS detection fact
-  ansible.builtin.set_fact:
-    __podman_rootless_is_btrfs: >-
-      {{ not (__podman_rootless_custom_graphroot | bool)
-         and (__podman_rootless_fstype.stdout | default('')) == 'btrfs' }}
-
-- name: Rootless BTRFS | Check if storage directory is already a BTRFS subvolume
-  ansible.builtin.command:
-    cmd: btrfs subvolume show {{ __podman_rootless_storage }}
-  register: __podman_rootless_subvol_check
-  changed_when: false
-  check_mode: false
-  # Directory may not be a subvolume yet
-  failed_when: false
-  when: __podman_rootless_is_btrfs | bool
-
-- name: Rootless BTRFS | Check if storage directory exists and has content
-  ansible.builtin.find:
-    paths: '{{ __podman_rootless_storage }}'
-    file_type: any
-  register: __podman_rootless_dir_contents
+- name: Rootless BTRFS | Check parent directory
+  ansible.builtin.stat:
+    path: '{{ __podman_rootless_storage | dirname }}'
+    get_checksum: false
+  register: __podman_rootless_parent
   when:
-    - __podman_rootless_is_btrfs | bool
-    - __podman_rootless_subvol_check.rc != 0
+    - not __podman_rootless_custom_graphroot | bool
+    - (__podman_rootless_fstype.stdout | default('')) == 'btrfs'
+
+- name: Rootless BTRFS | Create parent directory
+  ansible.builtin.file:
+    path: '{{ __podman_rootless_storage | dirname }}'
+    state: directory
+    owner: '{{ __podman_rootless_user.username }}'
+    group: '{{ __podman_rootless_user.username }}'
+    mode: '0755'
+  when:
+    - not __podman_rootless_custom_graphroot | bool
+    - (__podman_rootless_fstype.stdout | default('')) == 'btrfs'
+    - not __podman_rootless_parent.stat.exists
 
 - name: Rootless BTRFS | Create subvolume for container storage
-  when:
-    - __podman_rootless_is_btrfs | bool
-    - __podman_rootless_subvol_check.rc != 0
-    - __podman_rootless_dir_contents.matched == 0
-  block:
-    - name: Rootless BTRFS | Create parent directory
-      ansible.builtin.file:
-        path: '{{ __podman_rootless_storage | dirname }}'
-        state: directory
-        owner: '{{ __podman_rootless_user.username }}'
-        group: '{{ __podman_rootless_user.username }}'
-        mode: '0755'
-
-    - name: Rootless BTRFS | Remove empty storage directory for subvolume creation
-      ansible.builtin.file:
-        path: '{{ __podman_rootless_storage }}'
-        state: absent
-
-    - name: Rootless BTRFS | Create BTRFS subvolume
-      ansible.builtin.command:
-        cmd: btrfs subvolume create {{ __podman_rootless_storage }}
-      changed_when: true
-
-    - name: Rootless BTRFS | Set ownership on subvolume
-      ansible.builtin.file:
-        path: '{{ __podman_rootless_storage }}'
-        owner: '{{ __podman_rootless_user.username }}'
-        group: '{{ __podman_rootless_user.username }}'
-        mode: '0700'
-        state: directory
-
-- name: Rootless BTRFS | Check NoCOW attribute on storage directory
-  ansible.builtin.command:
-    cmd: lsattr -d {{ __podman_rootless_storage }}
-  register: __podman_rootless_lsattr
-  changed_when: false
-  check_mode: false
-  # lsattr may fail on non-ext/btrfs filesystems
-  failed_when: false
-  when: __podman_rootless_is_btrfs | bool
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: Rootless BTRFS | Set NoCOW attribute on storage directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: '{{ __podman_rootless_storage }}'
-    state: directory
-    attributes: '+C'
-  when:
-    - __podman_rootless_is_btrfs | bool
-    - "'C' not in (__podman_rootless_lsattr.stdout | default(''))"
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - podman
+        - podman:rootless
+  vars:
+    storage_subvolume_path: '{{ __podman_rootless_storage }}'
+    storage_subvolume_owner: '{{ __podman_rootless_user.username }}'
+    storage_subvolume_group: '{{ __podman_rootless_user.username }}'
+    storage_subvolume_mode: '0700'
+    storage_subvolume_nested: true
+    storage_subvolume_nocow: true
+  when: not __podman_rootless_custom_graphroot | bool

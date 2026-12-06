@@ -282,6 +282,20 @@ molecule test
 
 Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 
+## Notes
+
+### BTRFS
+
+On btrfs the role turns `/var/lib/fail2ban` into a subvolume with the NoCOW
+attribute through the shared entry point of
+[`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md).
+On a root filesystem with a snapper rollback layout the subvolume lies below the
+snapshot container, so it survives a rollback, and the role adds an fstab entry
+for it with the options of the root mount plus `nosuid,nodev,noexec`. A
+populated directory is left alone and reported. Set `storage_subvolumes_enabled:
+false` to keep a plain directory and fstab unchanged; the role then only sets
+NoCOW. The log file (`fail2ban_logtarget`) gets NoCOW as a single file.
+
 ## References
 
 Related roles:

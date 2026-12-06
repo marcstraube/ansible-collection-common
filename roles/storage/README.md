@@ -34,6 +34,11 @@ An installer role can run the role from a live medium against the new system
 mounted below a chroot path, so a volume (for example `/home`) is in place
 before the first boot (see [Installer Mode](#installer-mode)).
 
+Other roles turn their data directories into BTRFS subvolumes through the
+task file `subvolume.yml` of this role. It places the subvolume so that it
+survives a snapper rollback and sets the NoCOW attribute (see
+[Subvolumes for Other Roles](#subvolumes-for-other-roles)).
+
 ## Requirements
 
 - ansible-core >= 2.19
@@ -52,9 +57,10 @@ before the first boot (see [Installer Mode](#installer-mode)).
 | EL 9 (Rocky, Alma, RHEL)  | No `btrfs` layout (the kernel lacks btrfs)    |
 | EL 10 (Rocky, Alma, RHEL) | No `btrfs` layout (the kernel lacks btrfs)    |
 
-Other distributions in the same os_family (EndeavourOS, Manjaro, Ubuntu, Mint,
-Fedora) should work but are not actively tested. Use distro-specific vars
-overrides if needed.
+Other distributions in the same os_family (EndeavourOS, Manjaro, Ubuntu, Mint)
+should work but are not actively tested. Fedora has its own vars file
+(`vars/Fedora.yml`) because, unlike EL, its kernel ships btrfs; it is not
+actively tested either. Use distro-specific vars overrides if needed.
 
 ## Role Variables
 
@@ -149,6 +155,44 @@ packages the new system needs for its volumes (see [Installer Mode](#installer-m
 The toggles only install. `cryptsetup`, `parted`, `btrfs-progs`, `lvm2`,
 `e2fsprogs` and `snapper` are installed when a volume needs them.
 
+### Subvolumes for Other Roles
+
+| Variable                     | Default | Description                                                             |
+| ---------------------------- | ------- | ----------------------------------------------------------------------- |
+| `storage_subvolumes_enabled` | `true`  | Create subvolumes and fstab entries; `false` keeps directory and NoCOW  |
+
+Set `storage_subvolumes_enabled: false` on hosts whose subvolume layout and
+fstab are managed by hand. The entry point then only creates a missing
+directory and sets its NoCOW attribute. It is the only switch that stops the
+entry point from writing fstab: `storage_enabled` does not apply to it,
+because other roles call it.
+
+Inputs of a call to `subvolume.yml`, passed with the `vars` of
+`include_role`:
+
+| Variable                   | Default | Description                                                                 |
+| -------------------------- | ------- | --------------------------------------------------------------------------- |
+| `storage_subvolume_path`   | `''`    | Directory to turn into a subvolume (required, absolute)                     |
+| `storage_subvolume_owner`  | `''`    | Owner of a directory or subvolume the call creates                          |
+| `storage_subvolume_group`  | `''`    | Group of a directory or subvolume the call creates                          |
+| `storage_subvolume_mode`   | `''`    | Mode of a directory or subvolume the call creates (quoted octal string)     |
+| `storage_subvolume_create` | `true`  | Turn the directory into a subvolume; `false` only ensures the directory     |
+| `storage_subvolume_nested` | `false` | Nest the subvolume in place, also on the root filesystem (caches)           |
+| `storage_subvolume_nocow`  | `false` | Set the NoCOW attribute (`chattr +C`) on the directory                      |
+| `storage_subvolume_nosuid` | `true`  | Add `nosuid` to the fstab entry of a subvolume below the root container     |
+| `storage_subvolume_nodev`  | `true`  | Add `nodev` to the fstab entry of a subvolume below the root container      |
+| `storage_subvolume_noexec` | `false` | Add `noexec` to the fstab entry of a subvolume below the root container     |
+
+The path must be absolute and free of `.` and `..` segments; trailing and
+doubled slashes are removed. A path that goes into an fstab line (placement
+below the root container) may only consist of `[A-Za-z0-9_.@+-]` segments;
+any other path on btrfs is nested in place, and on other filesystems the
+entry point does nothing.
+
+`nosuid` and `nodev` suit plain data. Container data roots need
+`storage_subvolume_nosuid: false` and `storage_subvolume_nodev: false`:
+bind mounts and volumes below them inherit the options of the mount.
+
 ### Examples
 
 #### Encrypted btrfs data disk with snapper
@@ -213,6 +257,28 @@ storage_volumes:
     path: '/srv/old'
 ```
 
+#### Subvolume for the data directory of another role
+
+```yaml
+- name: BTRFS | Create subvolume for the data directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - docker
+        - docker:install
+  vars:
+    storage_subvolume_path: '{{ docker_data_root }}'
+    storage_subvolume_owner: 'root'
+    storage_subvolume_group: 'docker'
+    storage_subvolume_mode: '0710'
+    storage_subvolume_nocow: true
+```
+
+The tasks of an included role carry no tags of their own: `apply` passes the
+caller's tags on, so `--tags docker` runs them as well.
+
 ## Tags
 
 | Tag               | Scope                                   |
@@ -249,6 +315,35 @@ The scenario uses loop devices inside the VM: LUKS2 + btrfs + snapper (Arch,
 Debian), LUKS2 + LVM + ext4, ext4 over an existing filesystem with `force`,
 LUKS2 + ext4 in installer mode below a chroot directory, refusal of a
 non-blank device without `force`, and rejection of btrfs on EL.
+
+The `subvolume` scenario covers the entry point `subvolume.yml`:
+
+```bash
+cd roles/storage
+MOLECULE_PLATFORM_NAME=storage-subvolume-archlinux \
+  molecule test -s subvolume -p storage-subvolume-archlinux
+```
+
+Driver: `vagrant` | Platforms: Arch Linux
+
+A loop-backed btrfs filesystem carries four roots the scenario chroots into:
+a snapper snapshot (`@/.snapshots/1/snapshot`), a subvolume below the top
+level (`@plain`), a deeper subvolume as an LXC guest on a btrfs host has it
+(`images/101/subvol-101-disk-0`) and the top level itself. Inside a chroot the
+mount table shows that root as `/`, so the entry point sees the layout of a
+real system. Covered: placement below the container and at the top level with
+their fstab entries (with and without `nosuid,nodev`), reuse of an existing
+subvolume below the container without changing it, nested subvolumes on
+another mount, on request, on a deeper root and on the top level, empty
+directories that keep their owner and mode, a populated directory, symlinks
+whose target keeps owner, mode and attributes, an fstab entry of someone else,
+a subvolume nested in the root snapshot by an older role version, NoCOW only,
+`storage_subvolumes_enabled: false`, a non-btrfs filesystem, a missing
+parent, doubled and trailing slashes, check mode with the decision of each
+case, a conflict below the container and invalid paths. A snapshot of the root
+shows that the data stays out of it. The scenario runs on Arch Linux only; the
+entry point has no distribution-specific code apart from the `btrfs-progs`
+package, and EL kernels have no btrfs.
 
 ## Notes
 
@@ -317,6 +412,134 @@ An installer typically runs the role once in this mode after the base system
 is installed into the chroot and before it generates fstab, and once more on
 the installed system.
 
+### Subvolumes for Other Roles
+
+`subvolume.yml` turns one data directory of another role into a btrfs
+subvolume, also for roles of other collections. Snapshots of a subvolume skip
+the subvolumes below it, so container images, logs or databases stay out of
+the snapshots of the filesystem they live on; the NoCOW attribute removes
+the copy-on-write overhead of files that are rewritten in place.
+
+The entry point does nothing when the filesystem holding the path is not
+btrfs (EL kernels do not ship btrfs). On btrfs it decides by the state of the
+directory:
+
+| Directory                                   | Result                                                       |
+| ------------------------------------------- | ------------------------------------------------------------ |
+| missing or empty                            | Becomes a subvolume (placement below)                        |
+| populated                                   | Left alone and reported; NoCOW is set                        |
+| already a subvolume                         | Left alone; NoCOW is set                                     |
+| symlink, file, mount point of another mount | Left alone                                                   |
+| parent directory missing                    | Left alone                                                   |
+| empty, with an unmounted entry in fstab     | Left alone and reported                                      |
+
+Data is never moved and a populated directory is never converted, so
+existing hosts keep their directories and subvolumes as they are.
+
+Placement follows the rollback behavior of the mount that holds the path:
+
+| Mount holding the path                     | Subvolume                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------- |
+| `/`, root is a snapper snapshot            | Below the container of `.snapshots`, e.g. `@/var/lib/docker`, fstab |
+| `/`, root is a top-level subvolume (`@`)   | At the top level, e.g. `/var/lib/docker`, fstab                     |
+| `/`, root is the top level                 | Nested in place                                                     |
+| `/`, root is a deeper subvolume            | Nested in place, reported (LXC on btrfs, nspawn, container images)  |
+| `/` of a container guest                   | Nested in place, reported                                           |
+| any other mount (`/home`, `/srv`, …)       | Nested in place                                                     |
+| any, with `storage_subvolume_nested: true` | Nested in place                                                     |
+
+With a snapper rollback layout the root filesystem is a snapshot such as
+`@/.snapshots/<n>/snapshot`. A subvolume nested below `/` would live inside
+that snapshot, stay behind on `snapper rollback` and leave an empty directory
+on the restored system. Like the subvolumes of the openSUSE layout, the entry
+point therefore creates it below the container that holds `.snapshots`, with
+the same relative path, and mounts it through fstab. The container is derived
+from the mounted root subvolume, not hard-coded as `@`; a root directly below
+the top level gets its subvolumes at the top level. Only these two layouts
+get fstab entries, with a container of at most one path segment. Any deeper
+root, such as `/images/101/subvol-101-disk-0` of an LXC guest on a btrfs
+host, and any container guest (`ansible_facts['virtualization_type']`) get a
+nested subvolume and a report, so nothing is ever created in the host's
+image store.
+
+The fstab entry uses the UUID and the options of the live root mount without
+`subvol=`/`subvolid=` and the security options, plus `nosuid` and `nodev`
+(unless switched off) and `noexec` with `storage_subvolume_noexec`, for
+example (the mount table names only `relatime` and `noatime`; when it shows
+neither, the root runs with `strictatime`, which the entry is given as
+well):
+
+```text
+UUID=<uuid> /var/lib/docker btrfs rw,noatime,compress=zstd:3,ssd,space_cache=v2,nosuid,nodev,subvol=/@/var/lib/docker 0 0
+```
+
+The top level (`subvolid=5`) is mounted below `/run` only for the creation.
+Before fstab is written, the entry point checks every field of the line and
+mounts the new subvolume once with exactly that source and those options; a
+line that does not mount is never written. An existing subvolume at the
+target is reused (for example after a rollback to a snapshot without the
+fstab entry), anything else there stops the run without a change. The fstab
+entry belongs to the root snapshot as well: after a rollback to a snapshot
+older than the entry, the next run adds it again and mounts the existing
+subvolume. If the top level or the new subvolume does not mount, the run stops
+with a message naming `storage_subvolume_nested` (nest this path in place) and
+`storage_subvolumes_enabled` (plain directories on this host).
+
+Further rules:
+
+- Owner, group and mode apply to a directory or subvolume the call creates.
+  Without them, a subvolume replacing an empty directory keeps the directory's
+  owner and mode, so they stay with the package or task that owns it; an
+  existing directory is never changed.
+- A new subvolume gets its owner, mode and NoCOW attribute before it appears
+  at the path: below the top level mounted in a private directory in `/run`,
+  or, nested in place, in a private directory (root, `0700`) inside the
+  parent, from where a rename puts it on the path. The rename replaces an
+  empty directory atomically and refuses anything else. A user who owns the
+  parent (`~/.cache`) therefore cannot redirect the change to another file
+  through a symlink; no file task of the entry point follows symlinks.
+- With SELinux enabled (`ansible_facts['selinux']`), `restorecon` gives a new
+  subvolume the policy label of its path; otherwise it would keep the label
+  of the private directory it was made in.
+- The NoCOW attribute applies to files created afterwards; existing files keep
+  copy-on-write. NoCOW also disables btrfs checksums and compression for those
+  files.
+- An existing subvolume is recognized by its inode number (256), which needs
+  no `btrfs-progs`. `btrfs-progs` is installed when a subvolume is created.
+- All read-only probes run in check mode, so `--check` reports the subvolume,
+  its placement and the fstab line a real run would create.
+- A subvolume nested in the root snapshot, as earlier role versions created
+  it, is reported; moving it below the container is a manual step, see
+  [MIGRATION.md](https://github.com/marcstraube/ansible-collection-common/blob/main/MIGRATION.md).
+
+To move a populated directory onto a subvolume, keep everything that writes
+to it stopped until the data is back; a full role run would start the service
+on the empty subvolume. For `docker`:
+
+1. Stop the service and its socket:
+   `systemctl stop docker.socket docker.service`.
+2. Move the directory aside: `mv /var/lib/docker /var/lib/docker.old`.
+3. Run only the install part of the role, which creates the subvolume
+   without starting the service: `--tags docker:install`.
+4. Copy the contents back:
+   `cp -a --reflink=auto /var/lib/docker.old/. /var/lib/docker/`.
+5. Start the service (`systemctl start docker.socket docker.service`) and
+   check that it sees its data.
+6. Only then remove the old directory.
+
+The other roles work the same way with their `<role>:install` tag. `auditd`
+refuses `systemctl stop`: use `service auditd stop` and
+`service auditd start`. `podman` has no service: stop the containers with
+`podman stop --all` and start them again at the end.
+
+This does not work for a directory that holds subvolumes of its own:
+`cp -a` turns them into plain directories, and btrfs snapshots are not
+recursive. Check with `btrfs subvolume list -o /var/lib/docker` first. Docker
+with the btrfs storage driver (`docker info --format '{{.Driver}}'` shows
+`btrfs`) and podman with the btrfs driver keep every image layer as a
+subvolume; export or re-pull the images, or switch to the `overlay2`/`overlay`
+driver before the move.
+
 ### Other Notes
 
 - Check mode works against existing volumes. For a volume that is not set up
@@ -335,6 +558,9 @@ the installed system.
 - [crypttab(5)](https://man.archlinux.org/man/crypttab.5) — keyfile lookup in `/etc/cryptsetup-keys.d/`
 - [ArchWiki: dm-crypt/Encrypting a non-root file system](https://wiki.archlinux.org/title/Dm-crypt/Encrypting_a_non-root_file_system)
 - [ArchWiki: Snapper](https://wiki.archlinux.org/title/Snapper)
+- [btrfs(5): subvolumes and mount options](https://btrfs.readthedocs.io/en/latest/btrfs-man5.html)
+- [btrfs-subvolume(8)](https://btrfs.readthedocs.io/en/latest/btrfs-subvolume.html)
+- [chattr(1): `C` no copy-on-write](https://man7.org/linux/man-pages/man1/chattr.1.html)
 
 ## License
 

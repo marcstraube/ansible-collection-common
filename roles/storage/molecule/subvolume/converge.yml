@@ -1,0 +1,196 @@
+---
+# The chroots of prepare.yml are reached through the VM's SSH connection:
+# the Python interpreter runs chrooted, so every module and command of the
+# entry point runs inside the chroot. Pipelining keeps the module code off
+# the VM's filesystem, which the chroot cannot see.
+- name: Converge — Chroot hosts
+  hosts: test_hosts
+  gather_facts: false
+
+  tasks:
+    - name: Converge | Add the chroots as hosts
+      ansible.builtin.add_host:
+        name: '{{ item.name }}'
+        groups:
+          - chroot_hosts
+        ansible_connection: ssh
+        ansible_host: '{{ ansible_host }}'
+        ansible_port: '{{ ansible_port }}'
+        ansible_user: '{{ ansible_user }}'
+        ansible_become: true
+        ansible_ssh_private_key_file: '{{ ansible_ssh_private_key_file }}'
+        ansible_ssh_common_args: '{{ ansible_ssh_common_args }}'
+        ansible_pipelining: true
+        ansible_python_interpreter: '/usr/local/bin/python-{{ item.root | basename }}'
+      loop:
+        - name: 'snapper-root'
+          root: '/srv/chroot-snapper'
+        - name: 'plain-root'
+          root: '/srv/chroot-plain'
+        - name: 'deep-root'
+          root: '/srv/chroot-deep'
+        - name: 'top-root'
+          root: '/srv/chroot-top'
+      loop_control:
+        label: '{{ item.name }}'
+      changed_when: false
+
+- name: Converge — Snapper snapshot as root
+  hosts: snapper-root
+  gather_facts: true
+
+  vars:
+    __converge_cases:
+      # Missing directory on the root filesystem: subvolume below '@'
+      - path: '/var/lib/storage-test/root'
+        owner: 'root'
+        group: 'nobody'
+        mode: '0710'
+        nocow: true
+        noexec: true
+      # Empty directory: keeps the owner and mode the package set
+      - path: '/var/lib/storage-test/empty'
+      # Trailing and doubled slashes: same as '/var/lib/storage-test/norm'
+      - path: '/var/lib//storage-test/norm/'
+        mode: '0750'
+      # Container data root: no nosuid, nodev
+      - path: '/var/lib/storage-test/containers'
+        mode: '0700'
+        nosuid: false
+        nodev: false
+      # Empty directory, nested in place: keeps owner and mode as well
+      - path: '/var/lib/storage-test/emptynested'
+        nested: true
+      # Populated directory: left alone, NoCOW set
+      - path: '/var/lib/storage-test/populated'
+        nocow: true
+      # fstab entry of someone else: left alone
+      - path: '/var/lib/storage-test/foreign'
+        nocow: true
+      # Symlinks: left alone, the target keeps owner, mode and attributes
+      - path: '/var/lib/storage-test/link'
+        owner: 'nobody'
+        group: 'nobody'
+        mode: '0700'
+        nocow: true
+      - path: '/var/lib/storage-test/nestedlink'
+        owner: 'nobody'
+        group: 'nobody'
+        mode: '0700'
+        nocow: true
+        nested: true
+      # Subvolume nested in the root snapshot by an older role version
+      - path: '/var/lib/storage-test/oldnested'
+        nocow: true
+      # Cache: nested in place on request
+      - path: '/var/lib/storage-test/cache'
+        owner: 'nobody'
+        group: 'nobody'
+        mode: '0700'
+        nested: true
+      # Another mount (/srv): nested in place
+      - path: '/srv/nested'
+        owner: 'nobody'
+        group: 'nobody'
+        mode: '0750'
+        nocow: true
+      # NoCOW only
+      - path: '/var/log/storage-test-nocow'
+        mode: '0750'
+        create: false
+        nocow: true
+      # Not BTRFS
+      - path: '/mnt/tmpfs/data'
+        nocow: true
+      # Missing parent directory
+      - path: '/var/lib/storage-test-missing/data'
+        nocow: true
+
+  tasks:
+    - name: Converge | Include the subvolume entry point  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+      vars:
+        storage_subvolume_path: '{{ __case.path }}'
+        storage_subvolume_owner: '{{ __case.owner | default("") }}'
+        storage_subvolume_group: '{{ __case.group | default("") }}'
+        storage_subvolume_mode: '{{ __case.mode | default("") }}'
+        storage_subvolume_create: '{{ __case.create | default(true) }}'
+        storage_subvolume_nested: '{{ __case.nested | default(false) }}'
+        storage_subvolume_nocow: '{{ __case.nocow | default(false) }}'
+        storage_subvolume_noexec: '{{ __case.noexec | default(false) }}'
+        storage_subvolume_nosuid: '{{ __case.nosuid | default(true) }}'
+        storage_subvolume_nodev: '{{ __case.nodev | default(true) }}'
+      loop: '{{ __converge_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.path }}'
+
+    # Host whose subvolume layout is managed by hand
+    - name: Converge | Include the entry point with subvolumes switched off  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+      vars:
+        storage_subvolumes_enabled: false
+        storage_subvolume_path: '/var/lib/storage-test/switchoff'
+        storage_subvolume_mode: '0750'
+        storage_subvolume_nocow: true
+
+    # A subvolume below '@' without a mount (a rollback to a snapshot
+    # without the fstab entry): mounted and persisted, never changed
+    - name: Converge | Include the entry point for an existing subvolume below the container  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/reuse'
+        storage_subvolume_owner: 'root'
+        storage_subvolume_group: 'root'
+        storage_subvolume_mode: '0700'
+
+    - name: Converge | Assert the existing subvolume was reused unchanged
+      ansible.builtin.assert:
+        that:
+          - __storage_subvolume_toplevel.stdout == 'exists'
+          - __storage_subvolume_toplevel is not changed
+        fail_msg: 'reuse case: {{ __storage_subvolume_toplevel.stdout | default("skipped") }}'
+      # On the idempotence run the subvolume is already mounted
+      when: __storage_subvolume_action == 'toplevel'
+
+- name: Converge — Plain subvolume as root
+  hosts: plain-root
+  gather_facts: true
+
+  tasks:
+    # Missing directory on the root filesystem: subvolume next to '@plain'
+    # at the top level
+    - name: Converge | Include the subvolume entry point  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/plain'
+        storage_subvolume_owner: 'root'
+        storage_subvolume_group: 'root'
+        storage_subvolume_mode: '0700'
+        storage_subvolume_nocow: true
+
+- name: Converge — Deeper subvolume as root and the top level as root
+  hosts: deep-root:top-root
+  gather_facts: true
+
+  tasks:
+    # LXC guest on a btrfs host, and a root without any subvolume: nested
+    # in place, nothing in fstab, nothing in the host's image store
+    - name: Converge | Include the subvolume entry point  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: subvolume.yml
+      vars:
+        storage_subvolume_path: '/var/lib/storage-test/{{ inventory_hostname | replace("-root", "") }}'
+        storage_subvolume_owner: 'root'
+        storage_subvolume_group: 'nobody'
+        storage_subvolume_mode: '0750'
+        storage_subvolume_nocow: true

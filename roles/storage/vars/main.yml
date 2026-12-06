@@ -33,3 +33,50 @@ __storage_layouts:
 __storage_snapper_timers:
   - 'snapper-timeline.timer'
   - 'snapper-cleanup.timer'
+
+#
+# Subvolumes for Other Roles
+#
+
+# Absolute path below / made of [A-Za-z0-9_.@+-] segments; safe in a mount
+# option and an fstab field. Only checked where the path goes into fstab.
+__storage_subvolume_path_regex: '^(/[A-Za-z0-9_.@+-]+)+\Z'
+
+# User or group name or ID, or empty: no whitespace, ':' or '/'
+__storage_subvolume_name_regex: '^[^\s:/]*\Z'
+
+# Root subvolumes whose placement is known: a snapper snapshot
+# ('<container>/.snapshots/<n>/snapshot') or a subvolume directly below the
+# top level ('/@'). The container has at most one path segment; any deeper
+# root (LXC, nspawn, a container image) gets nested subvolumes.
+__storage_subvolume_snapper_regex: '^(/[^/]+)?/\.snapshots/[0-9]+/snapshot\Z'
+__storage_subvolume_plain_regex: '^/[^/]+\Z'
+
+# Container guests: their root is a subvolume of the host's image store
+__storage_subvolume_guest_types:
+  - 'container'
+  - 'containerd'
+  - 'docker'
+  - 'lxc'
+  - 'openvz'
+  - 'podman'
+  - 'systemd-nspawn'
+
+# Filesystem UUID as findmnt reports it
+__storage_subvolume_uuid_regex: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z'
+
+# Comma-separated mount options without spaces
+__storage_subvolume_options_regex: '^[A-Za-z0-9_.:=+/@-]+(,[A-Za-z0-9_.:=+/@-]+)*\Z'
+
+# Options of the live root mount that do not go into the fstab entry of a
+# subvolume: the subvolume selection is removed separately, the security
+# options are set by the role, and seclabel is only reported by SELinux
+__storage_subvolume_dropped_options:
+  - 'defaults'
+  - 'seclabel'
+  - 'suid'
+  - 'nosuid'
+  - 'dev'
+  - 'nodev'
+  - 'exec'
+  - 'noexec'
