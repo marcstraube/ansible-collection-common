@@ -110,21 +110,6 @@
         group: root
         mode: '0600'
 
-    # Additive keywords inside a Match block apply to the matched
-    # connections only: the role must not warn about this file. The block
-    # ends at the end of the file.
-    - name: Converge | Write foreign drop-in with a Match block only
-      ansible.builtin.copy:
-        content: |
-          # Port 2223 in a comment
-          Match User foreigner
-              AllowUsers foreigner
-              DenyGroups=nobody
-        dest: /etc/ssh/sshd_config.d/07-foreign-match.conf
-        owner: root
-        group: root
-        mode: '0600'
-
     - name: Converge | Ensure environment.d directory
       ansible.builtin.file:
         path: /etc/environment.d
@@ -258,8 +243,9 @@
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../..'
 
-    # No foreign drop-in sets an additive keyword globally yet. On the
-    # idempotence run 06-foreign-additive.conf from below already exists.
+    # No foreign drop-in sets an additive keyword globally or holds a Match
+    # block yet; the drop-ins the distributions ship cause no warning either.
+    # On the idempotence run the drop-ins from below already exist.
     - name: Converge | Assert no warning without a foreign drop-in with additive keywords
       ansible.builtin.assert:
         that:
@@ -267,6 +253,16 @@
         fail_msg: >-
           The role warned without a foreign drop-in with additive keywords:
           {{ __openssh_server_foreign_additive_warning.msg | default('') }}
+      tags:
+        - molecule-idempotence-notest
+
+    - name: Converge | Assert no warning without a foreign drop-in with Match blocks
+      ansible.builtin.assert:
+        that:
+          - __openssh_server_foreign_match_warning is skipped
+        fail_msg: >-
+          The role warned without a foreign drop-in with Match blocks:
+          {{ __openssh_server_foreign_match_warning.msg | default('') }}
       tags:
         - molecule-idempotence-notest
 
@@ -300,6 +296,51 @@
         owner: root
         group: root
         mode: '0600'
+
+    # Additive keywords inside a Match block apply to the matched
+    # connections only: the role must not warn about this file as adding up,
+    # but as holding Match blocks. The block ends at the end of the file.
+    - name: Converge | Write foreign drop-in with a Match block only
+      ansible.builtin.copy:
+        content: |
+          # Port 2223 in a comment
+          Match User foreigner
+              AllowUsers foreigner
+              DenyGroups=nobody
+              allowusers other
+        dest: /etc/ssh/sshd_config.d/07-foreign-match.conf
+        owner: root
+        group: root
+        mode: '0600'
+
+    # Match all overrides the role for every connection; removed again after
+    # the role ran, so the verify sees the role's values. Match lines in any
+    # case and indented, keywords with digits.
+    - name: Converge | Write foreign drop-in with Match all
+      ansible.builtin.copy:
+        content: |
+          Match Address 192.0.2.1
+            MATCH all
+              PasswordAuthentication yes
+              X11Forwarding yes
+        dest: /etc/ssh/sshd_config.d/09-foreign-match-all.conf
+        owner: root
+        group: root
+        mode: '0600'
+      tags:
+        - molecule-idempotence-notest
+
+    # Match blocks that set nothing: the file is still reported
+    - name: Converge | Write foreign drop-in with empty Match blocks
+      ansible.builtin.copy:
+        content: |
+          Match all
+        dest: /etc/ssh/sshd_config.d/10-foreign-match-empty.conf
+        owner: root
+        group: root
+        mode: '0600'
+      tags:
+        - molecule-idempotence-notest
 
     # sshd follows symlinks in the Include glob, so the role reads them too.
     # ListenAddress 0.0.0.0 keeps sshd listening on 127.0.0.1:22 for the
@@ -342,6 +383,40 @@
         fail_msg: >-
           Unexpected warning about foreign drop-ins:
           {{ __openssh_server_foreign_additive_warning.msg | default('none') }}
+
+    # Every foreign drop-in with a Match line, with the keywords of its
+    # blocks once each in their first spelling; global lines and the role's
+    # own 90-match.conf do not count
+    - name: Converge | Assert the warning names the drop-ins with Match blocks
+      ansible.builtin.assert:
+        that:
+          - __openssh_server_foreign_match_warning is not skipped
+          - >-
+            '/etc/ssh/sshd_config.d/06-foreign-additive.conf (DenyUsers);
+            /etc/ssh/sshd_config.d/07-foreign-match.conf (AllowUsers, DenyGroups);
+            /etc/ssh/sshd_config.d/09-foreign-match-all.conf (PasswordAuthentication, X11Forwarding);
+            /etc/ssh/sshd_config.d/10-foreign-match-empty.conf (no keywords).'
+            in __openssh_server_foreign_match_warning.msg
+          - "'Port' not in __openssh_server_foreign_match_warning.msg"
+          - "'05-foreign.conf' not in __openssh_server_foreign_match_warning.msg"
+          - "'08-foreign-link.conf' not in __openssh_server_foreign_match_warning.msg"
+          - "'90-match.conf' not in __openssh_server_foreign_match_warning.msg"
+          - "'Match Blocks in Foreign Drop-ins' in __openssh_server_foreign_match_warning.msg"
+        fail_msg: >-
+          Unexpected warning about foreign drop-ins with Match blocks:
+          {{ __openssh_server_foreign_match_warning.msg | default('none') }}
+      tags:
+        - molecule-idempotence-notest
+
+    - name: Converge | Remove foreign drop-ins with Match all and empty Match blocks
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - /etc/ssh/sshd_config.d/09-foreign-match-all.conf
+        - /etc/ssh/sshd_config.d/10-foreign-match-empty.conf
+      tags:
+        - molecule-idempotence-notest
 
     # Created after the role, so the role creates the sftponly group itself;
     # the verify checks that the Match blocks apply to these users

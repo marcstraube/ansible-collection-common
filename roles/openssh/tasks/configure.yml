@@ -83,6 +83,40 @@
   register: __openssh_server_foreign_additive_warning
   when: __openssh_server_foreign_additive | length > 0
 
+# A Match block overrides the role's settings for the connections it matches,
+# 'Match all' for every connection, while sshd_config shows the role's values.
+# Everything from the first Match line to the end of the file belongs to Match
+# blocks. Each keyword set there is listed once, in its first spelling; the
+# Match lines count as well, so a file whose blocks set nothing is still
+# listed. Comment lines are skipped.
+- name: Configure | Collect Match blocks of foreign drop-ins
+  ansible.builtin.set_fact:
+    __openssh_server_foreign_match: >-
+      {{ dict(__openssh_server_foreign_dropins_content.results | map(attribute='source')
+              | zip(__openssh_server_foreign_dropins_content.results | map(attribute='content')
+                    | map('b64decode')
+                    | map('regex_findall', '(?ims)^[ \t]*match(?=[ \t=]|$).*')
+                    | map('join')
+                    | map('regex_findall', '(?m)^[ \t]*([A-Za-z][A-Za-z0-9]*)(?=[ \t=]|$)')
+                    | map('unique') | map('list')))
+         | dict2items(key_name='path', value_name='keywords')
+         | rejectattr('keywords', 'equalto', []) | list }}
+
+- name: Configure | Warn about foreign drop-ins with Match blocks
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: drop-ins the role does not write contain Match blocks, which
+      override the role's settings for the connections they match ('Match
+      all' for every connection) while sshd_config shows the role's values:
+      {% for file in __openssh_server_foreign_match %}{{ file.path }}
+      ({{ file.keywords | reject('match', '(?i)match$') | join(', ')
+          | default('no keywords', true) }}){{ '' if loop.last else '; ' }}{% endfor %}.
+      The role leaves these files unchanged. Check the blocks, or move them
+      into openssh_server_match_blocks and delete the drop-in, see "Match
+      Blocks in Foreign Drop-ins" in the README of marcstraube.common.openssh.
+  register: __openssh_server_foreign_match_warning
+  when: __openssh_server_foreign_match | length > 0
+
 # Written before sshd_config, so validating sshd_config below checks the
 # Match blocks of this run together with the global settings.
 - name: Configure | SSH server - match blocks

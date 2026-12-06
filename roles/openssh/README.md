@@ -11,7 +11,9 @@ keeps the first value it reads for most keywords, so global lines in
 drop-ins of the distribution, of installers or of other roles cannot change
 the role's single-value settings; they add settings the role leaves unset. A
 `Match` block in any drop-in still overrides the role's settings for the
-connections it matches, `Match all` for every connection. `Port`,
+connections it matches, `Match all` for every connection; the role warns
+about drop-ins with `Match` blocks (see
+[Match Blocks in Foreign Drop-ins](#match-blocks-in-foreign-drop-ins)). `Port`,
 `ListenAddress`, `HostKey`, `HostCertificate`, `AcceptEnv`, `AllowUsers`,
 `DenyUsers`, `AllowGroups` and `DenyGroups` add up over all files instead:
 their values from any drop-in are added to the role's, and the role warns
@@ -460,6 +462,25 @@ before the validation of `sshd_config`, so it also shows when that fails.
   and `99-archlinux.conf`, EL `50-redhat.conf` and on EL 10
   `40-redhat-crypto-policies.conf`) set none of these keywords and cause no
   warning.
+
+### Match Blocks in Foreign Drop-ins
+
+A `Match` block overrides the role's settings for the connections it
+matches, `Match all` for every connection. A `PasswordAuthentication yes` or
+`PermitRootLogin yes` inside such a block, left by an installer or written
+by hand, applies while `sshd_config` shows the role's values. The role reads
+the same drop-ins as for [Drop-ins That Add Up](#drop-ins-that-add-up) and
+prints a warning that names each file containing a `Match` line with the
+keywords set inside its `Match` blocks (or `no keywords`).
+
+- Everything from the first `Match` line to the end of the file belongs to
+  `Match` blocks. Keywords are case-insensitive and listed once each, in
+  their first spelling; comment lines are skipped. `Include` lines inside a
+  drop-in are not followed.
+- The role leaves the files unchanged. Check the blocks, or move them into
+  `openssh_server_match_blocks` and delete the drop-in.
+- The role's own `Match` blocks live in `90-match.conf`, which the check
+  leaves out.
 
 ### Drop-ins of Earlier Versions
 

@@ -405,6 +405,7 @@
             - 'Match User foreigner'
             - '    AllowUsers foreigner'
             - '    DenyGroups=nobody'
+            - '    allowusers other'
           /root/foreign-link-target.conf:
             - 'ListenAddress 0.0.0.0'
 
