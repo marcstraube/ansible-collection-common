@@ -41,6 +41,97 @@
       loop: '{{ __libvirt_packages }}'
 
     #
+    # Image Directory
+    #
+
+    - name: Verify | Read image directory
+      ansible.builtin.stat:
+        path: '/var/lib/libvirt/images'
+        follow: false
+      register: __verify_images_dir
+
+    - name: Verify | Assert image directory keeps owner and mode of the packages
+      ansible.builtin.assert:
+        that:
+          - __verify_images_dir.stat.isdir | default(false)
+          - not __verify_images_dir.stat.islnk
+          - __verify_images_dir.stat.pw_name == __libvirt_images_dir_owner
+          - __verify_images_dir.stat.gr_name == __libvirt_images_dir_group
+          - __verify_images_dir.stat.mode == __libvirt_images_dir_mode
+        fail_msg: >-
+          {{ {'isdir': __verify_images_dir.stat.isdir | default(false),
+              'owner': __verify_images_dir.stat.pw_name | default(''),
+              'group': __verify_images_dir.stat.gr_name | default(''),
+              'mode': __verify_images_dir.stat.mode | default('')} | to_json }}
+
+    - name: Verify | Read filesystem type of the image directory
+      ansible.builtin.command:
+        argv: [stat, --file-system, --format, '%T', '/var/lib/libvirt/images']
+      register: __verify_images_fstype
+      changed_when: false
+
+    - name: Verify | Read fstab entry of the image directory
+      ansible.builtin.command:
+        argv: [findmnt, --fstab, --noheadings, --output, OPTIONS, --mountpoint, '/var/lib/libvirt/images']
+      register: __verify_images_fstab
+      changed_when: false
+      failed_when: __verify_images_fstab.rc not in [0, 1]
+
+    # Without BTRFS the entry point changes nothing
+    - name: Verify | Assert a plain directory without BTRFS
+      ansible.builtin.assert:
+        that:
+          - __verify_images_fstab.rc == 1
+          - __verify_images_dir.stat.inode != 256
+        fail_msg: >-
+          {{ {'fstype': __verify_images_fstype.stdout,
+              'fstab': __verify_images_fstab.stdout,
+              'inode': __verify_images_dir.stat.inode} | to_json }}
+      when: __verify_images_fstype.stdout != 'btrfs'
+
+    - name: Verify | Read attributes of the image directory
+      ansible.builtin.command:
+        argv: [lsattr, -d, '/var/lib/libvirt/images']
+      register: __verify_images_lsattr
+      changed_when: false
+      when: __verify_images_fstype.stdout == 'btrfs'
+
+    - name: Verify | Read root subvolume of the root filesystem
+      ansible.builtin.command:
+        argv: [findmnt, --noheadings, --output, FSROOT, --mountpoint, '/']
+      register: __verify_root_fsroot
+      changed_when: false
+      when: __verify_images_fstype.stdout == 'btrfs'
+
+    - name: Verify | Assert a NoCOW subvolume on BTRFS
+      ansible.builtin.assert:
+        that:
+          - __verify_images_dir.stat.inode == 256
+          - "'C' in __verify_images_lsattr.stdout.split(' ') | first"
+        fail_msg: >-
+          {{ {'inode': __verify_images_dir.stat.inode,
+              'lsattr': __verify_images_lsattr.stdout} | to_json }}
+      when: __verify_images_fstype.stdout == 'btrfs'
+
+    # A snapper snapshot or a subvolume directly below the top level as root:
+    # the subvolume lies below the root container and is mounted through
+    # fstab with the security options. Any other root: nested, no entry.
+    - name: Verify | Assert the fstab entry of the subvolume on BTRFS
+      ansible.builtin.assert:
+        that: >-
+          (__verify_images_fstab.rc == 0
+           and (['nosuid', 'nodev', 'noexec']
+                | difference((__verify_images_fstab.stdout | trim).split(',')))
+               | length == 0)
+          if (__verify_root_fsroot.stdout | trim) is match('^((/[^/]+)?/\.snapshots/[0-9]+/snapshot|/[^/]+)$')
+          else __verify_images_fstab.rc == 1
+        fail_msg: >-
+          {{ {'root': __verify_root_fsroot.stdout | trim,
+              'fstab_rc': __verify_images_fstab.rc,
+              'fstab': __verify_images_fstab.stdout} | to_json }}
+      when: __verify_images_fstype.stdout == 'btrfs'
+
+    #
     # Group Membership
     #
 
