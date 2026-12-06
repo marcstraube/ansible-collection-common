@@ -240,6 +240,18 @@ Driver: `vagrant` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 - **`max_log_file_action: exec`**: Only available in audit >= 4.0.3.
 - **`space_left_action: halt`**: Deprecated in latest 4.x releases.
 
+### BTRFS
+
+On btrfs the role turns the log directory (`auditd_log_file | dirname`) into a
+subvolume with the NoCOW attribute through the shared entry point of
+[`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md).
+On a root filesystem with a snapper rollback layout the subvolume lies below the
+snapshot container, so the audit trail survives a rollback, and the role adds an
+fstab entry for it with the options of the root mount plus
+`nosuid,nodev,noexec`. A populated directory is left alone and reported. Set
+`storage_subvolumes_enabled: false` to keep a plain directory and fstab
+unchanged; the role then only sets NoCOW.
+
 ## References
 
 - [audit-userspace](https://github.com/linux-audit/audit-userspace) — Linux Audit userspace tools source code

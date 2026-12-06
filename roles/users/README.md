@@ -21,7 +21,8 @@ Manage system users, groups, SSH authorized keys, and profile images.
 
 - ansible-core >= 2.19
 - `ansible.posix` collection (for `authorized_key` module)
-- `btrfs-progs` on hosts with homes on BTRFS (see [Cache Subvolume](#cache-subvolume))
+- `marcstraube.common.storage` for the `~/.cache` subvolume (see [Cache Subvolume](#cache-subvolume)); it
+  installs `btrfs-progs` when it creates a subvolume
 
 ## Supported Platforms
 
@@ -340,7 +341,10 @@ field, only runs where the session stack loads it (on Arch Linux in
 ### Cache Subvolume
 
 On a BTRFS home the role turns `~/.cache` of every present user into a nested
-subvolume, owned by the user and its primary group with mode `0700`. root and
+subvolume, owned by the user and its primary group with mode `0700`, through
+the shared entry point of [`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md).
+The subvolume stays nested in the home, also when the home lies on the root
+filesystem: the cache is disposable and may stay behind on a rollback. root and
 system users are skipped, and so are homes on other filesystems. Snapshots of
 the home subvolume skip nested subvolumes, so browser caches, package manager
 caches and the downloads of tools such as the Hugging Face CLI stay out of
@@ -417,6 +421,8 @@ Related roles:
 
 - [marcstraube.common.pam_hardening](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/pam_hardening/README.md)
   — host-wide default umask through `pam_umask`
+- [marcstraube.common.storage](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md)
+  — shared entry point for the `~/.cache` subvolume
 
 External:
 

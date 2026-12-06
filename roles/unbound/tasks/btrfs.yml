@@ -1,31 +1,17 @@
 ---
-# BTRFS NoCOW for write-heavy directories.
-# Auto-detected: only runs on BTRFS filesystems.
+# NoCOW for the write-heavy data directory, through the shared entry point
+# of marcstraube.common.storage. Its owner stays with the package or, on
+# Arch Linux, with the unit.
 
-- name: BTRFS | Check data directory filesystem type
-  ansible.builtin.command:
-    cmd: stat -f -c %T /var/lib/unbound
-  register: __unbound_data_fstype
-  changed_when: false
-  check_mode: false
-  failed_when: false
-
-- name: BTRFS | Check NoCOW attribute on data directory
-  ansible.builtin.command:
-    cmd: lsattr -d /var/lib/unbound
-  register: __unbound_lsattr
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __unbound_data_fstype.stdout | default('') == 'btrfs'
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: BTRFS | Set NoCOW attribute on data directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: /var/lib/unbound
-    state: directory
-    attributes: '+C'
-  when:
-    - __unbound_data_fstype.stdout | default('') == 'btrfs'
-    - "'C' not in (__unbound_lsattr.stdout | default(''))"
+- name: BTRFS | Set NoCOW on the data directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - unbound
+        - unbound:install
+  vars:
+    storage_subvolume_path: '/var/lib/unbound'
+    storage_subvolume_create: false
+    storage_subvolume_nocow: true

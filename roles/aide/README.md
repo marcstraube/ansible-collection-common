@@ -165,6 +165,18 @@ AIDE 0.16 (EL 9) and 0.18+ (everything else) differ in configuration directives:
 The role handles this automatically via `vars/RedHat-9.yml` (0.16 overrides) and
 `vars/RedHat.yml` (0.18 defaults for all other RHEL-family distros).
 
+### BTRFS
+
+On btrfs the role turns the database directory (`aide_database | dirname`) into
+a subvolume with the NoCOW attribute through the shared entry point of
+[`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md).
+On a root filesystem with a snapper rollback layout the subvolume lies below the
+snapshot container, so it survives a rollback, and the role adds an fstab entry
+for it with the options of the root mount plus `nosuid,nodev,noexec`. A
+populated directory is left alone and reported. Set `storage_subvolumes_enabled:
+false` to keep a plain directory and fstab unchanged; the role then only sets
+NoCOW.
+
 ### Exit Codes and Reports
 
 The timer runs `aide-check.service`, which calls `/usr/local/bin/aide-check.sh`.

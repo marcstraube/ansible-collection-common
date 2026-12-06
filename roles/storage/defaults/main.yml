@@ -105,6 +105,53 @@ storage_snapper_settings:
   NUMBER_LIMIT: '50'
 
 #
+# Subvolumes for Other Roles
+#
+# Shared entry point (tasks_from: subvolume.yml) that other roles call for
+# their data directories. See the README, section Subvolumes for Other Roles.
+
+# Create subvolumes and their fstab entries. Set to false on hosts whose
+# subvolume layout and fstab are managed by hand; the entry point then only
+# ensures the directory and its NoCOW attribute. This is the only switch
+# that stops fstab writes: storage_enabled does not apply to the entry
+# point, which other roles call.
+storage_subvolumes_enabled: true
+
+# Inputs of a single call, passed with the include_role vars
+
+# Directory to turn into a subvolume (absolute path, required)
+storage_subvolume_path: ''
+
+# Owner, group and mode of a directory or subvolume the call creates. Empty
+# keeps those of the empty directory that is replaced, or the defaults of a
+# new directory; an existing directory is never changed.
+storage_subvolume_owner: ''
+storage_subvolume_group: ''
+storage_subvolume_mode: ''
+
+# Turn the directory into a subvolume; false only ensures the directory and
+# its attributes
+storage_subvolume_create: true
+
+# Create the subvolume in place, nested in the mounted subvolume, also on the
+# root filesystem. For data that may stay behind on a rollback, such as
+# caches below a home directory.
+storage_subvolume_nested: false
+
+# Set the NoCOW attribute (chattr +C) on the directory
+storage_subvolume_nocow: false
+
+# Mount options of the fstab entry of a subvolume below the root container.
+# nosuid and nodev suit plain data; container data roots (docker, podman)
+# need false, because bind mounts and volumes of containers inherit them.
+storage_subvolume_nosuid: true
+storage_subvolume_nodev: true
+
+# Add noexec to the fstab entry of a subvolume below the root container, for
+# directories that only hold data
+storage_subvolume_noexec: false
+
+#
 # Filesystem Tools
 #
 # Tools for filesystems the role does not set up itself. The toggles only
