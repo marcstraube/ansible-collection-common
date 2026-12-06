@@ -133,6 +133,16 @@ jobs:
           sudo chmod +x /usr/bin/crun
           crun --version
 
+      - name: Unload the runner's chronyd AppArmor profile
+        # The runner ships chrony with an enforcing AppArmor profile for
+        # /usr/sbin/chronyd. AppArmor attaches profiles by path, so it also
+        # confines chronyd inside the test containers: systemd there cannot
+        # stop it, and chronyd cannot answer chronyc on its Unix socket.
+        run: |
+          if [ -e /etc/apparmor.d/usr.sbin.chronyd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.chronyd
+          fi
+
       - name: Run Molecule test
         working-directory: roles/${{ matrix.role }}
         run: molecule test
@@ -354,6 +364,16 @@ jobs:
             "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-amd64"
           sudo chmod +x /usr/bin/crun
           crun --version
+
+      - name: Unload the runner's chronyd AppArmor profile
+        # The runner ships chrony with an enforcing AppArmor profile for
+        # /usr/sbin/chronyd. AppArmor attaches profiles by path, so it also
+        # confines chronyd inside the test containers: systemd there cannot
+        # stop it, and chronyd cannot answer chronyc on its Unix socket.
+        run: |
+          if [ -e /etc/apparmor.d/usr.sbin.chronyd ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.chronyd
+          fi
 
       - name: Run Molecule test
         working-directory: roles/${{ matrix.role }}
