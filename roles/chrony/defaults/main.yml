@@ -110,10 +110,24 @@ chrony_drift_file: '/var/lib/chrony/drift'
 # Keys (Authentication)
 #
 
-# Key file for NTP symmetric key authentication
+# Key file for NTP symmetric key authentication. chrony.conf gets the keyfile
+# directive only when chrony_keys is set, chrony_generate_keys is on or the
+# file already exists on the host
 chrony_keys_file: '/etc/chrony.keys'
 
-# Generate authentication key if key file does not exist
+# Symmetric keys shared with NTP servers, clients or peers. The list replaces
+# the content of chrony_keys_file and takes precedence over
+# chrony_generate_keys. Each entry has 'id' (1 to 4294967295), optional 'type'
+# (default 'MD5'; AES128, AES256 and the SHA3 types are recommended) and 'key'
+# ('HEX:' followed by hex digits, or printable ASCII without whitespace)
+chrony_keys: []
+# Example:
+#   - id: 10
+#     type: 'AES128'
+#     key: '{{ vault_chrony_ntp_key }}'
+
+# Generate authentication key if key file does not exist (ignored when
+# chrony_keys is set)
 chrony_generate_keys: false
 
 #

@@ -7,6 +7,55 @@
     group: '{{ __chrony_group }}'
     mode: '0750'
 
+# chrony.conf(5): readable only by root and the chronyd user, so that
+# 'chronyc rekey' can re-read it after chronyd dropped its privileges
+- name: Configure | Deploy NTP authentication keys
+  ansible.builtin.template:
+    src: 'chrony.keys.j2'
+    dest: '{{ chrony_keys_file }}'
+    owner: root
+    group: '{{ __chrony_group }}'
+    mode: '0640'
+    backup: true
+  no_log: true
+  notify: Rekey chrony
+  when: chrony_keys | length > 0
+
+# umask 027: the file never exists world-readable before the permissions task
+- name: Configure | Generate NTP authentication key  # noqa: risky-shell-pipe
+  ansible.builtin.shell:
+    cmd: 'umask 027 && chronyc keygen 1 SHA256 256 > {{ chrony_keys_file | quote }}'
+    creates: '{{ chrony_keys_file }}'
+  register: __chrony_keygen
+  when:
+    - chrony_keys | length == 0
+    - chrony_generate_keys | bool
+    - chrony_keys_file | default('', true) | length > 0
+
+# Skipped under --check when the key would only now be generated: the file
+# does not exist yet
+- name: Configure | Set key file permissions
+  ansible.builtin.file:
+    path: '{{ chrony_keys_file }}'
+    owner: root
+    group: '{{ __chrony_group }}'
+    mode: '0640'
+  when:
+    - chrony_keys | length == 0
+    - chrony_generate_keys | bool
+    - chrony_keys_file | default('', true) | length > 0
+    - not (ansible_check_mode and __chrony_keygen is changed)
+
+# A key file of the administrator's own keeps its keyfile directive; without
+# any key file the directive stays out, chronyd would log
+# 'Could not open keyfile' at every start
+- name: Configure | Check for an existing key file
+  ansible.builtin.stat:
+    path: '{{ chrony_keys_file }}'
+    get_checksum: false
+  register: __chrony_keys_file_stat
+  when: chrony_keys_file | default('', true) | length > 0
+
 - name: Configure | Deploy chrony configuration
   ansible.builtin.template:
     src: 'chrony.conf.j2'
@@ -15,19 +64,3 @@
     group: root
     mode: '0644'
   notify: Restart chrony
-
-- name: Configure | Generate NTP authentication key  # noqa: risky-shell-pipe
-  ansible.builtin.shell:
-    cmd: 'chronyc keygen 1 SHA256 256 > {{ chrony_keys_file }}'
-    creates: '{{ chrony_keys_file }}'
-  when: chrony_generate_keys | bool
-
-- name: Configure | Set key file permissions
-  ansible.builtin.file:
-    path: '{{ chrony_keys_file }}'
-    owner: root
-    group: '{{ __chrony_group }}'
-    mode: '0640'
-  when:
-    - chrony_generate_keys | bool
-    - chrony_keys_file | length > 0

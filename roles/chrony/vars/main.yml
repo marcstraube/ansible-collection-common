@@ -1,0 +1,21 @@
+---
+# Key types accepted in chrony_keys: the types of chrony.conf(5) that chronyd
+# supports on every tested platform. TIGER and WHIRLPOOL are left out, the
+# packaged builds reject them ("Unsupported hash function").
+__chrony_key_types:
+  - 'MD5'
+  - 'SHA1'
+  - 'SHA256'
+  - 'SHA384'
+  - 'SHA512'
+  - 'SHA3-224'
+  - 'SHA3-256'
+  - 'SHA3-384'
+  - 'SHA3-512'
+  - 'AES128'
+  - 'AES256'
+
+# Key length in bytes that chronyd requires for the cipher types
+__chrony_key_cipher_lengths:
+  AES128: 16
+  AES256: 32
