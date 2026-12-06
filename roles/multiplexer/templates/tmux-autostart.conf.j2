@@ -1,0 +1,10 @@
+{{ ansible_managed | comment }}
+{{ __multiplexer_tmux_unit_marker }}
+
+[Service]
+{% if __multiplexer_tmux_dropin.config_file | length > 0 %}
+Environment="TMUX_SERVER_ARGS=-f {{ __multiplexer_tmux_dropin.config_file }}"
+{% endif %}
+{% if __multiplexer_tmux_dropin.session | default('') | length > 0 %}
+Environment=TMUX_SESSION={{ __multiplexer_tmux_dropin.session }}
+{% endif %}

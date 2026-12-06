@@ -1,0 +1,30 @@
+---
+# tmux binary the autostart units run
+__multiplexer_tmux_bin: '/usr/bin/tmux'
+
+# Name of the role's template units (tmux-autostart@.service, .socket): a
+# name of its own, so units written by hand (tmux@.service) are never touched
+__multiplexer_tmux_unit_name: 'tmux-autostart'
+
+# Line in every unit and drop-in the role writes; a file at one of its paths
+# without this line is not the role's and is never replaced or removed
+__multiplexer_tmux_unit_marker: '# Written by marcstraube.common.multiplexer (tmux autostart)'
+
+# Template unit of the system tmux servers (tmux-autostart@<user>.service)
+__multiplexer_tmux_system_unit_dir: '/etc/systemd/system'
+
+# Template units of the tmux servers in the users' systemd instances
+__multiplexer_tmux_user_unit_dir: '/etc/systemd/user'
+
+# Unit directory in the user's home, below the home directory
+__multiplexer_tmux_user_home_unit_dir: '.config/systemd/user'
+
+# Session and socket names: letters, digits, '_' and '-' (tmux replaces
+# '.' and ':' in session names)
+__multiplexer_tmux_session_regex: '^[A-Za-z0-9_][A-Za-z0-9_-]*\Z'
+
+# User names usable as systemd instance name of tmux@<user>.service
+__multiplexer_tmux_instance_regex: '^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z'
+
+# Configuration file paths: absolute, no whitespace, quotes or '%'
+__multiplexer_tmux_config_file_regex: '^/[A-Za-z0-9_.@+,=:/-]+\Z'

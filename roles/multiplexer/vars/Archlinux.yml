@@ -6,3 +6,9 @@ __multiplexer_zellij_package: 'zellij'
 __multiplexer_tmux_config_file: '/etc/tmux.conf'
 __multiplexer_zellij_config_dir: '/etc/zellij'
 __multiplexer_zellij_config_file: '/etc/zellij/config.kdl'
+
+# tmux is built with systemd socket activation (tmux 3.3 and later)
+__multiplexer_tmux_socket_activation: true
+
+# Packages the user's systemd instance needs (pam_systemd ships with systemd)
+__multiplexer_tmux_user_manager_packages: []

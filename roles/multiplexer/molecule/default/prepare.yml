@@ -32,3 +32,146 @@
         state: present
       retries: 3
       delay: 5
+
+    #
+    # tmux Autostart
+    #
+
+    - name: Prepare | Install tmux and the user manager PAM module
+      ansible.builtin.package:
+        name: "{{ ['tmux'] + (['libpam-systemd'] if ansible_facts['os_family'] == 'Debian' else []) }}"
+        state: present
+      retries: 3
+      delay: 5
+
+    # tmuxown: a listed user without autostart whose own tmux@ units must
+    # survive every role run; tmuxusr3: its systemd instance runs before
+    # the role writes the template units
+    - name: Prepare | Create users with a running systemd instance
+      ansible.builtin.user:
+        name: '{{ item }}'
+        state: present
+        create_home: true
+      loop:
+        - tmuxown
+        - tmuxusr3
+
+    - name: Prepare | Deploy hand-made tmux units
+      ansible.builtin.copy:
+        content: |
+          # molecule-fixture: hand-made, not the role's
+          [Unit]
+          Description=hand-made tmux server %i
+
+          [Service]
+          ExecStart=/usr/bin/tmux -L handmade-%i -D
+
+          [Install]
+          WantedBy={{ item.target }}
+        dest: '{{ item.dest }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - dest: /etc/systemd/system/tmux@.service
+          target: multi-user.target
+        - dest: /etc/systemd/user/tmux@.service
+          target: default.target
+
+    - name: Prepare | Ensure parent directories of the user's wants directory
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: tmuxown
+        group: tmuxown
+        mode: '0755'
+      loop:
+        - /home/tmuxown/.config
+        - /home/tmuxown/.config/systemd
+        - /home/tmuxown/.config/systemd/user
+
+    - name: Prepare | Ensure the user's own wants directory
+      ansible.builtin.file:
+        path: /home/tmuxown/.config/systemd/user/default.target.wants
+        state: directory
+        owner: tmuxown
+        group: tmuxown
+        mode: '0755'
+
+    - name: Prepare | Enable the hand-made unit for the user  # noqa: risky-file-permissions
+      ansible.builtin.file:
+        src: /etc/systemd/user/tmux@.service
+        path: /home/tmuxown/.config/systemd/user/default.target.wants/tmux@default.service
+        state: link
+        owner: tmuxown
+        group: tmuxown
+        follow: false
+
+    - name: Prepare | Enable linger for users with a running systemd instance
+      ansible.builtin.command:
+        argv: [loginctl, enable-linger, '{{ item }}']
+        creates: '/var/lib/systemd/linger/{{ item }}'
+      loop:
+        - tmuxown
+        - tmuxusr3
+
+    - name: Prepare | Wait for the user's own tmux server
+      ansible.builtin.command:
+        argv: [systemctl, --user, '--machine=tmuxown@', is-active, tmux@default.service]
+      register: __prepare_tmux_own
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: __prepare_tmux_own.stdout == 'active'
+
+    - name: Prepare | Assert the user's own tmux server runs
+      ansible.builtin.assert:
+        that:
+          - __prepare_tmux_own.stdout == 'active'
+        fail_msg: 'tmux@default.service of tmuxown: {{ __prepare_tmux_own.stdout }}'
+
+    - name: Prepare | Wait for the systemd instance of tmuxusr3
+      ansible.builtin.command:
+        argv: [systemctl, --user, '--machine=tmuxusr3@', is-system-running]
+      register: __prepare_tmux_usr3
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: __prepare_tmux_usr3.stdout in ['running', 'degraded']
+
+    - name: Prepare | Create users with a tmux server started by hand
+      ansible.builtin.user:
+        name: '{{ item }}'
+        state: present
+        create_home: true
+      loop:
+        - tmuxhand
+        - tmuxhand2
+
+    # tmuxhand2 needs a running systemd instance for the start path
+    - name: Prepare | Enable linger for the user scope user with a hand-started server
+      ansible.builtin.command:
+        argv: [loginctl, enable-linger, tmuxhand2]
+        creates: /var/lib/systemd/linger/tmuxhand2
+
+    - name: Prepare | Wait for the systemd instance of tmuxhand2
+      ansible.builtin.command:
+        argv: [systemctl, --user, '--machine=tmuxhand2@', is-system-running]
+      register: __prepare_tmux_hand2
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: __prepare_tmux_hand2.stdout in ['running', 'degraded']
+
+    - name: Prepare | Start tmux servers by hand on the default socket
+      ansible.builtin.command:
+        argv: [tmux, new-session, '-d', '-s', mine]
+      become: true
+      become_user: '{{ item }}'
+      changed_when: true
+      loop:
+        - tmuxhand
+        - tmuxhand2
