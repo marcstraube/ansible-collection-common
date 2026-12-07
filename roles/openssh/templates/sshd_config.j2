@@ -36,8 +36,12 @@ AuthorizedKeysCommandUser root
 AuthorizedKeysCommand {{ openssh_server_authorized_keys_command }}
 AuthorizedKeysCommandUser {{ openssh_server_authorized_keys_command_user }}
 {% else %}
-AuthorizedKeysCommand none
-AuthorizedKeysCommandUser none
+{#   sshd -t accepts 'none', but sshd does not treat it as unset and logs an
+     error for every offered key that is not in an authorized keys file.
+     /usr/bin/true overrides drop-ins such as systemd's userdb one and
+     returns no keys. #}
+AuthorizedKeysCommand /usr/bin/true
+AuthorizedKeysCommandUser nobody
 {% endif %}
 
 # Host keys

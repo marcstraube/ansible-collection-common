@@ -97,22 +97,25 @@ All variables are defined in `defaults/main.yml` with secure defaults.
 
 ### Authentication
 
-| Variable                                      | Default     | Description                                 |
-|-----------------------------------------------|-------------|---------------------------------------------|
-| `openssh_server_authentication_methods`       | `publickey` | Auth methods                                |
-| `openssh_server_permit_root_login`            | `no`        | Root login policy                           |
-| `openssh_server_password_authentication`      | `false`     | Password auth                               |
-| `openssh_server_pubkey_authentication`        | `true`      | Public key auth                             |
-| `openssh_server_use_pam`                      | `true`      | PAM integration                             |
-| `openssh_server_max_auth_tries`               | `3`         | Max auth attempts                           |
-| `openssh_server_authorized_keys_command`      | `''`        | Command that looks up authorized keys       |
-| `openssh_server_authorized_keys_command_user` | `''`        | User the command runs as                    |
-| `openssh_server_userdb_authorized_keys`       | `false`     | Accept keys from systemd userdb (userdbctl) |
+| Variable                                      | Default     | Description                                       |
+|-----------------------------------------------|-------------|---------------------------------------------------|
+| `openssh_server_authentication_methods`       | `publickey` | Auth methods                                      |
+| `openssh_server_permit_root_login`            | `no`        | Root login policy                                 |
+| `openssh_server_password_authentication`      | `false`     | Password auth                                     |
+| `openssh_server_pubkey_authentication`        | `true`      | Public key auth                                   |
+| `openssh_server_use_pam`                      | `true`      | PAM integration                                   |
+| `openssh_server_max_auth_tries`               | `3`         | Max auth attempts                                 |
+| `openssh_server_authorized_keys_command`      | `''`        | Command that looks up authorized keys             |
+| `openssh_server_authorized_keys_command_user` | `''`        | User the command runs as, required with a command |
+| `openssh_server_userdb_authorized_keys`       | `false`     | Accept keys from systemd userdb (userdbctl)       |
 
 The role always sets `AuthorizedKeysCommand` in `sshd_config`, ahead of the
 drop-ins a distribution ships, such as systemd's `20-systemd-userdb.conf` on
 Arch Linux, and sshd keeps the first value it reads. Without a command and
-with userdb disabled the role writes `AuthorizedKeysCommand none`. With
+with userdb disabled the role writes `AuthorizedKeysCommand /usr/bin/true`
+with `AuthorizedKeysCommandUser nobody`: the command returns no keys. sshd
+accepts `none` there as well, but does not treat it as unset and logs an
+error for every offered key that is not in an authorized keys file. With
 userdb enabled, `userdbctl` runs as root and chains a configured command
 after its own lookup.
 

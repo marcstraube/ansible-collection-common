@@ -281,9 +281,87 @@
     - name: Verify | Assert no authorized keys command is effective
       ansible.builtin.assert:
         that:
-          - "'authorizedkeyscommand none' in __openssh_effective_root"
-          - "'authorizedkeyscommanduser none' in __openssh_effective_root"
+          - "'authorizedkeyscommand /usr/bin/true' in __openssh_effective_root"
+          - "'authorizedkeyscommanduser nobody' in __openssh_effective_root"
         fail_msg: 'An AuthorizedKeysCommand is effective although none is configured'
+
+    # sshd only runs a command owned by root and not writable by group or
+    # others, and only as an existing user.
+    - name: Verify | Check the command that returns no keys
+      ansible.builtin.stat:
+        path: /usr/bin/true
+      register: __openssh_true_stat
+
+    - name: Verify | Check the user the command runs as
+      ansible.builtin.getent:
+        database: passwd
+        key: nobody
+
+    - name: Verify | Assert sshd can run the command
+      ansible.builtin.assert:
+        that:
+          - __openssh_true_stat.stat.exists
+          - __openssh_true_stat.stat.pw_name == 'root'
+          - not __openssh_true_stat.stat.wgrp
+          - not __openssh_true_stat.stat.woth
+        fail_msg: '/usr/bin/true is missing or not safe for AuthorizedKeysCommand'
+
+    # sshd -T reports 'none' as well; only a key login shows whether sshd
+    # logs an error for the command. The sshd under test reads the role's
+    # sshd_config with all drop-ins; its -o options come first and add port
+    # 2299 on 127.0.0.1 and the test user to the access lists. The addresses
+    # of the drop-ins add up as well, their ports stay with the running sshd.
+    # The authorized key logs in first: the rejected key starts a penalty
+    # for the address.
+    - name: Verify | Prepare the key login test
+      ansible.builtin.shell:
+        cmd: |
+          set -e
+          id akctest >/dev/null 2>&1 || useradd -m -s /bin/sh -p '*' akctest
+          install -d -m 0700 -o akctest -g akctest ~akctest/.ssh
+          rm -f /root/akc_ok /root/akc_ok.pub /root/akc_other /root/akc_other.pub
+          ssh-keygen -q -t ed25519 -N '' -f /root/akc_ok
+          ssh-keygen -q -t ed25519 -N '' -f /root/akc_other
+          install -m 0600 -o akctest -g akctest /root/akc_ok.pub ~akctest/.ssh/authorized_keys
+      changed_when: false
+
+    - name: Verify | Log in with an authorized and an unknown key
+      ansible.builtin.shell:
+        cmd: |
+          pid=/run/akc-sshd.pid
+          [ -s "$pid" ] && kill "$(cat "$pid")" && sleep 1
+          rm -f /root/akc-sshd.log "$pid"
+          # sshd only starts when called by its absolute path
+          "$(command -v sshd)" -f /etc/ssh/sshd_config -E /root/akc-sshd.log \
+            -o ListenAddress=127.0.0.1:2299 -o PidFile="$pid" \
+            -o AllowUsers=akctest -o AllowGroups=akctest || exit 1
+          # sshd writes the pid file once it listens
+          for _ in $(seq 50); do [ -s "$pid" ] && break; sleep 0.1; done
+          opts='-p 2299 -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10'
+          opts="$opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ssh $opts -i /root/akc_ok akctest@127.0.0.1 true; ok=$?
+          ssh $opts -i /root/akc_other akctest@127.0.0.1 true; other=$?
+          kill "$(cat "$pid")"
+          echo "ok=$ok other=$other"
+      register: __openssh_akc_login
+      changed_when: false
+
+    - name: Verify | Read the log of the sshd under test
+      ansible.builtin.slurp:
+        src: /root/akc-sshd.log
+      register: __openssh_akc_log
+
+    - name: Verify | Assert key logins work without errors about the command
+      ansible.builtin.assert:
+        that:
+          - "'ok=0 other=255' in __openssh_akc_login.stdout"
+          - "'accepted publickey for akctest' in __openssh_akc_log_text"
+          - "'authorizedkeyscommand' not in __openssh_akc_log_text"
+        fail_msg: >-
+          Key login test failed ({{ __openssh_akc_login.stdout }}), sshd log:
+          {{ __openssh_akc_log.content | b64decode }}
+      vars:
+        __openssh_akc_log_text: '{{ __openssh_akc_log.content | b64decode | lower }}'
 
     #
     # Match Blocks

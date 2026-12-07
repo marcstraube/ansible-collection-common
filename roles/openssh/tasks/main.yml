@@ -116,6 +116,23 @@
   tags:
     - always
 
+# sshd refuses a command without a user, but its message at the validation
+# of sshd_config does not name the role's variables. With userdb, userdbctl
+# chains the command and runs it as root.
+- name: Main | Validate openssh_server_authorized_keys_command_user is set
+  ansible.builtin.assert:
+    that:
+      - openssh_server_authorized_keys_command_user | trim | length > 0
+    fail_msg: >-
+      openssh_server_authorized_keys_command needs the user it runs as in
+      openssh_server_authorized_keys_command_user
+  when:
+    - openssh_enabled | bool
+    - openssh_server_authorized_keys_command | length > 0
+    - not (openssh_server_userdb_authorized_keys | bool)
+  tags:
+    - always
+
 # A string would be split into characters by the join in the template
 - name: Main | Validate openssh_server_accept_env is a list
   ansible.builtin.assert:
