@@ -2,6 +2,38 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 3.3.0 (2026-12-07)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat(package_management): install Arch Linux providers as dependencies by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/598
+* feat(package_management): add paru PKGBUILD repositories by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/602
+* feat(fail2ban): set findtime per jail by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/673
+* feat(utils): add fdupes by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/674
+* feat(users): set a umask per user by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/675
+* feat(php): allow application files in the php-fpm AppArmor profile by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/676
+* feat(package_audit): add a role for package vulnerability reports by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/677
+* feat(chrony): deploy own NTP keys by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/678
+* feat(multiplexer): start a tmux server per user with systemd by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/681
+* feat(storage): add a shared entry point for BTRFS subvolumes by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/684
+* feat(libvirt): keep VM images in their own NoCOW subvolume on BTRFS by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/685
+* feat(openssh): warn about foreign drop-ins with Match blocks by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/687
+### Bug Fixes
+* fix(package_management): set up path repositories like the clone dir by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/605
+* fix(openssh): override AuthorizedKeysCommand with /usr/bin/true by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/689
+* fix(hardware_tokens): install pcsc-tools on EL 10 by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/690
+* fix(rkhunter): support EL 10 and run the script check with hashes in verify by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/691
+### Code Refactoring
+* refactor(package_management): drop the aur_shared group by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/606
+* refactor(openssh): manage sshd_config as a whole by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/672
+### Documentation
+* docs(migration): move the aur_builder section to Unreleased by @marcstraube in https://github.com/marcstraube/ansible-collection-common/pull/692
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-common/compare/v3.2.8...v3.3.0
+
 ## 3.2.8 (2026-12-03)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
