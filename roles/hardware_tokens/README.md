@@ -15,12 +15,15 @@ This role manages OS-level plumbing for hardware tokens:
 - **Device access**: `plugdev` group on Debian and EL, `uaccess` tag on Arch Linux
 
 GPG smart card configuration (scdaemon.conf) is managed by the
-`marcstraube.common.gnupg` role, which deploys per-user `~/.gnupg/scdaemon.conf`
-alongside other GnuPG config files.
+[`marcstraube.common.gnupg`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/gnupg/README.md)
+role, which deploys per-user `~/.gnupg/scdaemon.conf` alongside other GnuPG
+config files.
 
 ## Requirements
 
 - ansible-core >= 2.19
+- On EL 9 and EL 10: EPEL for pcsc-tools, pam_yubico and pam-u2f (enabled by
+  [`marcstraube.common.package_management`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/package_management/README.md))
 
 ## Supported Platforms
 
@@ -60,9 +63,6 @@ overrides if needed.
 | `hardware_tokens_smartcard_enabled` | `true`  | Enable pcscd and pcsc-tools diagnostics        |
 | `hardware_tokens_opensc_enabled`    | `true`  | Enable OpenSC PKCS#11 tools                    |
 | `hardware_tokens_pcscd_enabled`     | `true`  | Enable pcscd.socket                            |
-
-pcsc-tools is packaged on Arch Linux, Debian and EL 9 (EPEL). EL 10 has no
-package, so the smartcard toggle installs only pcsc-lite there.
 
 ### PAM U2F
 
@@ -171,6 +171,15 @@ that the deprecation warning fires only while the variable is set.
   App not available. Uses `plugdev` group.
 
 ## References
+
+Related roles:
+
+- [marcstraube.common.gnupg](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/gnupg/README.md)
+  — per-user GnuPG and smart card configuration
+- [marcstraube.common.package_management](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/package_management/README.md)
+  — enables EPEL on EL
+
+External:
 
 - [Yubico Developers](https://developers.yubico.com/) — YubiKey developer documentation and tools
 - [Nitrokey Documentation](https://www.nitrokey.com/documentation) — Nitrokey setup and usage guides
