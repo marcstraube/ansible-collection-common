@@ -53,10 +53,11 @@ What changes on existing hosts:
   `PubkeyAuthentication yes`, `KerberosAuthentication no` and `UsePAM yes`.
   It sorted before `15-authorized-keys.conf` and `40-authentication.conf`,
   so SSSD looked up the users' public keys and keyboard-interactive logins
-  were on. Now the role's `AuthorizedKeysCommand none` and
-  `KbdInteractiveAuthentication no` apply: keys stored in IPA are no longer
-  accepted, and keyboard-interactive logins (password, OTP) are refused.
-  `GSSAPIAuthentication yes` still applies, the role leaves it unset.
+  were on. Now the role's `AuthorizedKeysCommand /usr/bin/true`, which
+  returns no keys, and `KbdInteractiveAuthentication no` apply: keys stored
+  in IPA are no longer accepted, and keyboard-interactive logins (password,
+  OTP) are refused. `GSSAPIAuthentication yes` still applies, the role
+  leaves it unset.
 - EL: the package's `50-redhat.conf` sorted before `70-forwarding.conf`, so
   its `X11Forwarding yes` was effective instead of the role's
   `openssh_server_x11_forwarding` (default `false`). X11 forwarding is now

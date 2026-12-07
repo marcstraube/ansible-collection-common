@@ -220,6 +220,25 @@
               - "'use openssh_server_match_blocks' in ansible_failed_result.msg"
             fail_msg: 'Unexpected failure: {{ ansible_failed_result }}'
 
+    - name: Converge | Reject a command without a user
+      block:
+        - name: Converge | Include openssh role with a command without a user  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            openssh_server_authorized_keys_command: '/usr/local/bin/akc-keys %u'
+
+        - name: Converge | Fail because a command without a user was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted openssh_server_authorized_keys_command without a user.'
+      rescue:
+        - name: Converge | Assert the validation stopped a command without a user
+          ansible.builtin.assert:
+            that:
+              - "'Validate openssh_server_authorized_keys_command_user is set' in ansible_failed_task.name"
+              - "'openssh_server_authorized_keys_command_user' in ansible_failed_result.msg"
+            fail_msg: 'Unexpected failure: {{ ansible_failed_result }}'
+
     - name: Converge | Reject a string in openssh_server_accept_env
       block:
         - name: Converge | Include openssh role with a string in openssh_server_accept_env  # noqa: role-name[path]
