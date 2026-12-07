@@ -11,3 +11,24 @@ __php_composer_phar: '/usr/local/lib/composer.phar'
 
 # Directory of the composer and composer<XX> wrappers
 __php_composer_wrapper_dir: '/usr/local/bin'
+
+# The packaged php-fpm AppArmor profile. It includes every file of
+# /etc/apparmor.d/php-fpm.d, where the role writes the rules of
+# php_fpm_apparmor_paths; roles of PHP applications (marcstraube.server
+# postfixadmin, roundcube, sogo) write files of their own there.
+__php_apparmor_profile: '/etc/apparmor.d/php-fpm'
+__php_apparmor_override: '/etc/apparmor.d/local/php-fpm'
+__php_apparmor_rules: '/etc/apparmor.d/php-fpm.d/php'
+
+# Line of the rules template that marks the rules file as the role's own,
+# independent of the ansible_managed text
+__php_apparmor_rules_marker: '# marcstraube.common.php: php_fpm_apparmor_paths'
+
+# Marks a reload of the profile that failed or did not happen yet, for a
+# change of the override or the rules. local/ exists wherever the profile
+# does (shipped by the same packages); the profile includes only the file
+# local/php-fpm from it, so the marker is never parsed.
+__php_apparmor_pending: '/etc/apparmor.d/local/.php-fpm.reload-pending'
+
+# Exists while AppArmor is active (securityfs)
+__php_apparmor_active_path: '/sys/kernel/security/apparmor'

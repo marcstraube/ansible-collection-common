@@ -1,0 +1,23 @@
+{{ ansible_managed | comment }}
+{{ __multiplexer_tmux_unit_marker }}
+# tmux server %i in the user's systemd instance
+
+[Unit]
+Description=tmux server %i
+Documentation=man:tmux(1)
+{% if __multiplexer_tmux_socket_activation | bool %}
+Requires={{ __multiplexer_tmux_unit_name }}@%i.socket
+After={{ __multiplexer_tmux_unit_name }}@%i.socket
+{% endif %}
+
+[Service]
+Type=simple
+Slice=app-tmux.slice
+WorkingDirectory=~
+Environment=TMUX_SERVER_ARGS=
+# No ExecStop: SIGTERM ends the -D server cleanly, and a client started
+# after the server exited would trigger the socket and hang the stop
+ExecStart={{ __multiplexer_tmux_bin }} $TMUX_SERVER_ARGS -L %i -D
+
+[Install]
+WantedBy=default.target

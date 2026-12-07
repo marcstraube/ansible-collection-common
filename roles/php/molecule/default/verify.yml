@@ -12,6 +12,24 @@
       - pdo_pgsql
       - iconv
 
+    # The AppArmor rules of converge; runs of tasks/apparmor.yml below use
+    # them unless they set their own
+    php_fpm_apparmor_paths:
+      - path: '/srv/molecule-php/app'
+      - path: '/var/molecule-php/data/'
+        mode: 'write'
+    __verify_apparmor_rules: '/etc/apparmor.d/php-fpm.d/php'
+    __verify_apparmor_pending: '/etc/apparmor.d/local/.php-fpm.reload-pending'
+    __verify_apparmor_broken: '/etc/apparmor.d/php-fpm.d/molecule-broken'
+    __verify_apparmor_log: '/root/molecule-apparmor-parser.log'
+    __verify_apparmor_reload: '-r /etc/apparmor.d/php-fpm'
+    __verify_apparmor_compile: '--skip-kernel-load --skip-cache /etc/apparmor.d/php-fpm'
+    __verify_apparmor_expected:
+      - '"/srv/molecule-php/app/" r,'
+      - '"/srv/molecule-php/app/**" r,'
+      - '"/srv/molecule-php/data/" rw,'
+      - '"/srv/molecule-php/data/**" rwk,'
+
   tasks:
     #
     # System PHP version: read from the package source (Arch, RedHat),
@@ -769,3 +787,21 @@
       vars:
         __verify_apparmor_override: >-
           {{ lookup('ansible.builtin.template', playbook_dir ~ '/../../templates/apparmor-local-php-fpm.j2') }}
+
+    # EL has no AppArmor and no profile: the role writes no rules
+    - name: Verify | Stat the AppArmor rules directory (RedHat)
+      ansible.builtin.stat:
+        path: '{{ __verify_apparmor_rules | dirname }}'
+      register: __verify_apparmor_dir_el
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify | Assert the role wrote no AppArmor rules (RedHat)
+      ansible.builtin.assert:
+        that:
+          - not __verify_apparmor_dir_el.stat.exists
+        fail_msg: '{{ __verify_apparmor_rules | dirname }} exists on a host without AppArmor'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify | Check the AppArmor rules of the PHP applications
+      ansible.builtin.include_tasks: tasks/apparmor_verify.yml
+      when: ansible_facts['os_family'] != 'RedHat'

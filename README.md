@@ -89,6 +89,7 @@ development toolchains, user management, editors, and more.
 | **aide**          | Advanced Intrusion Detection Environment |
 | **lynis**         | Security auditing                        |
 | **rkhunter**      | Rootkit detection                        |
+| **package_audit** | Vulnerability reports of packages        |
 | **clamav**        | ClamAV antivirus                         |
 | **wazuh_agent**   | Wazuh agent with manager enrollment      |
 

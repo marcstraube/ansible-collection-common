@@ -1,0 +1,27 @@
+# marcstraube.common.storage/molecule/subvolume/Vagrantfile
+# Arch Linux only — the scenario mounts loop-backed BTRFS filesystems and
+# chroots into a snapper snapshot as root, which needs a real kernel instead
+# of a container.
+#
+# MOLECULE_PLATFORM_NAME filters which VM to create.
+
+platform = ENV['MOLECULE_PLATFORM_NAME'] || ''
+
+Vagrant.configure("2") do |config|
+  config.vm.box_check_update = false
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  if platform.empty? || platform == "storage-subvolume-archlinux"
+    config.vm.define "storage-subvolume-archlinux" do |node|
+      node.vm.box = "marcstraube/archlinux-ansible"
+      node.vm.hostname = "storage-subvolume-archlinux"
+      node.vm.network "forwarded_port", guest: 22, host: 2222, id: "ssh", auto_correct: false
+
+      node.vm.provider "virtualbox" do |vb|
+        vb.memory = "1024"
+        vb.cpus = 1
+        vb.name = "molecule-storage-subvolume-archlinux"
+      end
+    end
+  end
+end

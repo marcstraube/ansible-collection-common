@@ -1,78 +1,19 @@
 ---
-# Subvolume + NoCOW for database and log directories
+# Subvolume + NoCOW for the database directory, through the shared entry
+# point of marcstraube.common.storage
 
-- name: BTRFS | Check if AIDE database parent filesystem is BTRFS
-  ansible.builtin.command:
-    cmd: stat -f -c %T {{ (aide_database | dirname) | dirname }}
-  register: __aide_db_fstype
-  changed_when: false
-  check_mode: false
-  # Filesystem may not support stat -f (container, network mount)
-  failed_when: false
-
-- name: BTRFS | Set BTRFS detection fact
-  ansible.builtin.set_fact:
-    __aide_is_btrfs: "{{ __aide_db_fstype.stdout | default('') == 'btrfs' }}"
-
-- name: BTRFS | Check if AIDE database directory is already a BTRFS subvolume
-  ansible.builtin.command:
-    cmd: btrfs subvolume show {{ aide_database | dirname }}
-  register: __aide_subvol_check
-  changed_when: false
-  check_mode: false
-  # Directory may not be a subvolume yet
-  failed_when: false
-  when: __aide_is_btrfs | bool
-
-- name: BTRFS | Check if AIDE database directory exists and has content
-  ansible.builtin.find:
-    paths: '{{ aide_database | dirname }}'
-    file_type: any
-  register: __aide_dir_contents
-  when:
-    - __aide_is_btrfs | bool
-    - __aide_subvol_check.rc != 0
-
-- name: BTRFS | Create BTRFS subvolume for AIDE database directory
-  when:
-    - __aide_is_btrfs | bool
-    - __aide_subvol_check.rc != 0
-    - __aide_dir_contents.matched == 0
-  block:
-    - name: BTRFS | Remove empty AIDE database directory for subvolume creation
-      ansible.builtin.file:
-        path: '{{ aide_database | dirname }}'
-        state: absent
-
-    - name: BTRFS | Create BTRFS subvolume
-      ansible.builtin.command:
-        cmd: btrfs subvolume create {{ aide_database | dirname }}
-      changed_when: true
-
-    - name: BTRFS | Set ownership on subvolume
-      ansible.builtin.file:
-        path: '{{ aide_database | dirname }}'
-        owner: '{{ __aide_dir_owner }}'
-        group: '{{ __aide_dir_group }}'
-        mode: '0700'
-        state: directory
-
-- name: BTRFS | Check NoCOW attribute on AIDE database directory
-  ansible.builtin.command:
-    cmd: lsattr -d {{ aide_database | dirname }}
-  register: __aide_lsattr
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __aide_is_btrfs | bool
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: BTRFS | Set NoCOW attribute on AIDE database directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: '{{ aide_database | dirname }}'
-    state: directory
-    attributes: '+C'
-  when:
-    - __aide_is_btrfs | bool
-    - "'C' not in (__aide_lsattr.stdout | default(''))"
+- name: BTRFS | Create subvolume for the AIDE database directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - aide
+        - aide:install
+  vars:
+    storage_subvolume_path: '{{ aide_database | dirname }}'
+    storage_subvolume_owner: '{{ __aide_dir_owner }}'
+    storage_subvolume_group: '{{ __aide_dir_group }}'
+    storage_subvolume_mode: '0700'
+    storage_subvolume_nocow: true
+    storage_subvolume_noexec: true

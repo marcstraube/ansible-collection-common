@@ -4,10 +4,29 @@ Install and configure OpenSSH server and client with security-hardened defaults.
 
 ## Description
 
-This role manages the OpenSSH server (`sshd`) and client configuration using a
-modular `sshd_config.d/` drop-in approach. Configuration is split into numbered
-snippets for network, host keys, cryptography, authentication, access control,
-session, forwarding, subsystems, logging, and match blocks.
+This role manages the OpenSSH server (`sshd`) and client configuration. It
+writes `/etc/ssh/sshd_config` as a whole: all global settings of the role,
+followed by `Include /etc/ssh/sshd_config.d/*.conf` as the last line. sshd
+keeps the first value it reads for most keywords, so global lines in
+drop-ins of the distribution, of installers or of other roles cannot change
+the role's single-value settings; they add settings the role leaves unset. A
+`Match` block in any drop-in still overrides the role's settings for the
+connections it matches, `Match all` for every connection; the role warns
+about drop-ins with `Match` blocks (see
+[Match Blocks in Foreign Drop-ins](#match-blocks-in-foreign-drop-ins)). `Port`,
+`ListenAddress`, `HostKey`, `HostCertificate`, `AcceptEnv`, `AllowUsers`,
+`DenyUsers`, `AllowGroups` and `DenyGroups` add up over all files instead:
+their values from any drop-in are added to the role's, and the role warns
+about drop-ins that set them (see
+[Drop-ins That Add Up](#drop-ins-that-add-up)). The role's `Match` blocks go to
+`sshd_config.d/90-match.conf`. The rendered `sshd_config` is checked with
+`sshd -t -f`, together with the drop-ins it includes, before it replaces the
+active file; the previous file is kept as a backup next to it.
+
+On Debian, `sshd_config` is managed by ucf. When a package upgrade brings a
+new packaged version, keep the locally modified file at the ucf prompt (the
+default answer), or run the role again right after the upgrade; otherwise
+Debian's default configuration applies until the next run.
 
 Host key types are configurable; algorithm lists (HostKeyAlgorithms,
 CASignatureAlgorithms, PubkeyAcceptedAlgorithms) are auto-derived from the
@@ -78,24 +97,51 @@ All variables are defined in `defaults/main.yml` with secure defaults.
 
 ### Authentication
 
-| Variable                                      | Default     | Description                                 |
-|-----------------------------------------------|-------------|---------------------------------------------|
-| `openssh_server_authentication_methods`       | `publickey` | Auth methods                                |
-| `openssh_server_permit_root_login`            | `no`        | Root login policy                           |
-| `openssh_server_password_authentication`      | `false`     | Password auth                               |
-| `openssh_server_pubkey_authentication`        | `true`      | Public key auth                             |
-| `openssh_server_use_pam`                      | `true`      | PAM integration                             |
-| `openssh_server_max_auth_tries`               | `3`         | Max auth attempts                           |
-| `openssh_server_authorized_keys_command`      | `''`        | Command that looks up authorized keys       |
-| `openssh_server_authorized_keys_command_user` | `''`        | User the command runs as                    |
-| `openssh_server_userdb_authorized_keys`       | `false`     | Accept keys from systemd userdb (userdbctl) |
+| Variable                                      | Default     | Description                                       |
+|-----------------------------------------------|-------------|---------------------------------------------------|
+| `openssh_server_authentication_methods`       | `publickey` | Auth methods                                      |
+| `openssh_server_permit_root_login`            | `no`        | Root login policy                                 |
+| `openssh_server_password_authentication`      | `false`     | Password auth                                     |
+| `openssh_server_pubkey_authentication`        | `true`      | Public key auth                                   |
+| `openssh_server_use_pam`                      | `true`      | PAM integration                                   |
+| `openssh_server_max_auth_tries`               | `3`         | Max auth attempts                                 |
+| `openssh_server_authorized_keys_command`      | `''`        | Command that looks up authorized keys             |
+| `openssh_server_authorized_keys_command_user` | `''`        | User the command runs as, required with a command |
+| `openssh_server_userdb_authorized_keys`       | `false`     | Accept keys from systemd userdb (userdbctl)       |
 
-The role always sets `AuthorizedKeysCommand`, from `15-authorized-keys.conf`.
-That file sorts before drop-ins a distribution ships, such as systemd's
-`20-systemd-userdb.conf` on Arch Linux, and sshd keeps the first value it
-reads. Without a command and with userdb disabled the role writes
-`AuthorizedKeysCommand none`. With userdb enabled, `userdbctl` runs as root
-and chains a configured command after its own lookup.
+The role always sets `AuthorizedKeysCommand` in `sshd_config`, ahead of the
+drop-ins a distribution ships, such as systemd's `20-systemd-userdb.conf` on
+Arch Linux, and sshd keeps the first value it reads. Without a command and
+with userdb disabled the role writes `AuthorizedKeysCommand /usr/bin/true`
+with `AuthorizedKeysCommandUser nobody`: the command returns no keys. sshd
+accepts `none` there as well, but does not treat it as unset and logs an
+error for every offered key that is not in an authorized keys file. With
+userdb enabled, `userdbctl` runs as root and chains a configured command
+after its own lookup.
+
+The same holds for drop-ins written by installers: on a FreeIPA/SSSD client,
+`ipa-client-install` writes `sshd_config.d/04-ipa.conf` with
+`AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys`, which the role's
+setting overrides. Set it in the inventory to keep the key lookup from IPA:
+
+```yaml
+openssh_server_authorized_keys_command: '/usr/bin/sss_ssh_authorizedkeys'
+openssh_server_authorized_keys_command_user: 'nobody'
+```
+
+### Session and Logging
+
+| Variable                         | Default                | Description                               |
+|----------------------------------|------------------------|-------------------------------------------|
+| `openssh_server_accept_env`      | distribution's         | Client environment variables (AcceptEnv)  |
+| `openssh_server_syslog_facility` | `AUTH`, EL: `AUTHPRIV` | Syslog facility                           |
+| `openssh_server_log_level`       | `VERBOSE`              | Log level                                 |
+
+The defaults of `openssh_server_accept_env` and
+`openssh_server_syslog_facility` are the values the distribution packages
+ship: `LANG LC_* COLORTERM NO_COLOR` on Debian and no AcceptEnv elsewhere;
+`AUTHPRIV` on EL, which rsyslog writes to `/var/log/secure`, and `AUTH` on
+Arch Linux and Debian.
 
 ### Access Control
 
@@ -290,10 +336,16 @@ openssh_askpass_package: 'my-askpass'
 
 ### Escape Hatch
 
-| Variable                           | Default | Description             |
-|------------------------------------|---------|-------------------------|
-| `openssh_server_extra_sshd_config` | `[]`    | Extra sshd_config lines |
-| `openssh_server_match_blocks`      | `[]`    | Custom Match blocks     |
+| Variable                           | Default | Description                    |
+|------------------------------------|---------|--------------------------------|
+| `openssh_server_extra_sshd_config` | `[]`    | Extra global sshd_config lines |
+| `openssh_server_match_blocks`      | `[]`    | Custom Match blocks            |
+
+The extra lines go into the global part of `sshd_config`, after the session
+settings and before the forwarding settings, so they win over the role's
+forwarding, subsystem and logging settings. A `Match` line would capture
+every setting after it and fails the run; use `openssh_server_match_blocks`
+for Match blocks.
 
 ### Firewall
 
@@ -339,7 +391,8 @@ the role opens `openssh_tools_mosh_udp_port_range` (UDP) in the configured
 
 `mosh` additionally requires a UTF-8 locale on the server, otherwise
 `mosh-server` refuses to start. To propagate the client's locale, forward it
-via sshd by adding `AcceptEnv LANG LC_*` to `openssh_server_extra_sshd_config`.
+via sshd by adding `LANG` and `LC_*` to `openssh_server_accept_env` (the
+Debian default already has them).
 The other tools (`sshfs`, `autossh`, `sshm`) need no server-side configuration;
 mount and tunnel definitions remain inventory-driven and out of role scope.
 
@@ -383,6 +436,85 @@ Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 userdb drop-in by default)
 
 ## Notes
+
+### Drop-ins That Add Up
+
+sshd adds the values of `Port`, `ListenAddress`, `HostKey`,
+`HostCertificate`, `AcceptEnv`, `AllowUsers`, `DenyUsers`, `AllowGroups`
+and `DenyGroups` from all files to each other instead of keeping the first
+one. A drop-in that sets them opens more ports or addresses, loads more host
+keys, accepts more environment variables, or narrows or widens the role's
+access lists. Before writing `sshd_config` the role reads every
+`sshd_config.d/*.conf` except its own `90-match.conf`, symlinks included
+(directories are left out), whoever wrote it
+(installer, vendor, by hand, an earlier version of this role), and prints a
+warning that names each file with the keywords it sets. The warning comes
+before the validation of `sshd_config`, so it also shows when that fails.
+
+- Only global lines count: keywords are case-insensitive and end at
+  whitespace or `=`, comment lines are skipped, and a `Match` line starts a
+  block that lasts to the end of its file, so keywords after it apply to the
+  matched connections only. `Include` lines inside a drop-in are not
+  followed.
+- The role leaves the files unchanged. Remove the keywords from them, or set
+  the values through the role's variables and delete the drop-in.
+- A drop-in the role cannot read, including a broken symlink or one to a
+  directory, fails the run with its path; sshd reads every file of the
+  `Include` as root as well and rejects such a drop-in too.
+- The drop-ins the distributions ship (Arch Linux `20-systemd-userdb.conf`
+  and `99-archlinux.conf`, EL `50-redhat.conf` and on EL 10
+  `40-redhat-crypto-policies.conf`) set none of these keywords and cause no
+  warning.
+
+### Match Blocks in Foreign Drop-ins
+
+A `Match` block overrides the role's settings for the connections it
+matches, `Match all` for every connection. A `PasswordAuthentication yes` or
+`PermitRootLogin yes` inside such a block, left by an installer or written
+by hand, applies while `sshd_config` shows the role's values. The role reads
+the same drop-ins as for [Drop-ins That Add Up](#drop-ins-that-add-up) and
+prints a warning that names each file containing a `Match` line with the
+keywords set inside its `Match` blocks (or `no keywords`).
+
+- Everything from the first `Match` line to the end of the file belongs to
+  `Match` blocks. Keywords are case-insensitive and listed once each, in
+  their first spelling; comment lines are skipped. `Include` lines inside a
+  drop-in are not followed.
+- The role leaves the files unchanged. Check the blocks, or move them into
+  `openssh_server_match_blocks` and delete the drop-in.
+- The role's own `Match` blocks live in `90-match.conf`, which the check
+  leaves out.
+
+### Drop-ins of Earlier Versions
+
+Versions before this layout wrote the global settings to
+`sshd_config.d/10-network.conf` … `85-logging.conf`. The role does not
+remove these files and does not know their names; it does not clean up
+leftovers of earlier versions. Those with additive keywords
+(`10-network.conf` and `20-hostkeys.conf` always, `50-access.conf` and
+`60-session.conf` depending on the inventory) get the warning of [Drop-ins That Add Up](#drop-ins-that-add-up) like any
+other drop-in. They are read after the role's settings and override none of
+them, but sshd adds up repeated keywords such as `Port`, `HostKey` or
+`AllowUsers` from all files. Until they are removed, an `openssh_server_listen_addresses`,
+`openssh_server_allow_*` or `openssh_server_deny_*` list emptied in the
+inventory keeps the old limit from the leftover file, which can lock you out
+(console or rescue access only). OpenSSH before 9.5 rejects the second
+`Subsystem sftp` from the leftover `80-subsystems.conf`, so on such hosts
+the validation of `sshd_config` fails until the files are gone.
+[MIGRATION.md](https://github.com/marcstraube/ansible-collection-common/blob/main/MIGRATION.md)
+has an example playbook that removes them and applies the role in one run,
+without restarting sshd in between.
+
+### rkhunter
+
+rkhunter's `system_configs_ssh` test compares `PermitRootLogin` with its
+`ALLOW_SSH_ROOT_USER`. On Arch Linux and Debian it reads `sshd_config`
+alone, which holds the role's value. The EPEL package on EL also reads
+`sshd_config.d/*` and uses the last `PermitRootLogin` line it finds,
+including indented lines in `Match` blocks, while sshd uses the first one.
+A foreign drop-in or a `Match` block in `openssh_server_match_blocks` that
+sets `PermitRootLogin` makes rkhunter warn there, although `sshd -T` shows
+the role's value.
 
 ### fail2ban Integration
 

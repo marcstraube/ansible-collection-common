@@ -1,0 +1,136 @@
+---
+#
+# tmux Autostart
+#
+# Collect the autostart settings of every multiplexer_users entry and fail
+# before any change when one of them cannot be turned into a unit.
+#
+
+# One lookup per user: accounts from SSSD or LDAP are not enumerated
+- name: Validate | Look up user accounts for tmux autostart
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ item.username }}'
+    fail_key: false
+  register: __multiplexer_tmux_accounts
+  loop: '{{ multiplexer_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Reset tmux autostart settings
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_autostart_users: []
+
+# scope: '' (off), 'system' or 'user'; user_instance is the instance name in
+# the user's systemd instance, also when the user is switched off, so its
+# units can be stopped
+- name: Validate | Collect tmux autostart settings
+  ansible.builtin.set_fact:
+    __multiplexer_tmux_autostart_users: >-
+      {{ __multiplexer_tmux_autostart_users + [{
+           'username': item.username,
+           'scope': (item.tmux_autostart | default(multiplexer_user_tmux_autostart))
+                    | default('', true) | string,
+           'system_session': item.tmux_session | default(item.username, true) | string,
+           'user_instance': item.tmux_session | default('default', true) | string,
+           'config_file': item.tmux_config_file | default('', true) | string,
+           'system_dropin': (item.tmux_config_file | default('', true) | length > 0)
+                            or (item.tmux_session | default(item.username, true) != item.username),
+           'linger': item.linger | default(false) | bool,
+           'exists': __multiplexer_passwd[item.username] | default(none) is not none,
+           'uid': (__multiplexer_passwd[item.username] | default(none, true) or __multiplexer_no_account)[1],
+           'gid': (__multiplexer_passwd[item.username] | default(none, true) or __multiplexer_no_account)[2],
+           'home': (__multiplexer_passwd[item.username] | default(none, true) or __multiplexer_no_account)[4]
+         }] }}
+  vars:
+    __multiplexer_passwd: >-
+      {{ ([{}] + (__multiplexer_tmux_accounts.results
+                  | selectattr('ansible_facts', 'defined')
+                  | map(attribute='ansible_facts.getent_passwd')
+                  | select('mapping') | list))
+         | combine }}
+    __multiplexer_no_account: ['', '', '', '', '', '', '']
+  loop: '{{ multiplexer_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert tmux_autostart values
+  ansible.builtin.assert:
+    that:
+      - item.scope in ['', 'system', 'user']
+    fail_msg: >-
+      multiplexer_users: tmux_autostart of '{{ item.username }}' must be '',
+      'system' or 'user', got '{{ item.scope }}'
+    quiet: true
+  loop: '{{ __multiplexer_tmux_autostart_users }}'
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert one entry per user with tmux_autostart
+  ansible.builtin.assert:
+    that:
+      - >-
+        __multiplexer_tmux_autostart_users
+        | selectattr('username', 'equalto', item.username) | list | length == 1
+    fail_msg: >-
+      multiplexer_users: '{{ item.username }}' is listed more than once; keep
+      one entry for a user with tmux_autostart
+    quiet: true
+  loop: "{{ __multiplexer_tmux_autostart_users | rejectattr('scope', 'equalto', '') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert tmux autostart users exist
+  ansible.builtin.assert:
+    that:
+      - item.exists
+    fail_msg: >-
+      multiplexer_users: tmux_autostart of '{{ item.username }}' needs an
+      existing user account; create it first (marcstraube.common.users)
+    quiet: true
+  loop: "{{ __multiplexer_tmux_autostart_users | rejectattr('scope', 'equalto', '') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert user names for system tmux servers
+  ansible.builtin.assert:
+    that:
+      - item.username is regex(__multiplexer_tmux_instance_regex)
+    fail_msg: >-
+      multiplexer_users: tmux_autostart 'system' runs tmux-autostart@<user>.service; the
+      user name '{{ item.username }}' may contain letters, digits, '_', '.'
+      and '-' only
+    quiet: true
+  loop: "{{ __multiplexer_tmux_autostart_users | selectattr('scope', 'equalto', 'system') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert tmux session names
+  ansible.builtin.assert:
+    that:
+      - >-
+        (item.system_session if item.scope == 'system' else item.user_instance)
+        is regex(__multiplexer_tmux_session_regex)
+    fail_msg: >-
+      multiplexer_users: tmux session name
+      '{{ item.system_session if item.scope == 'system' else item.user_instance }}'
+      of '{{ item.username }}' may contain letters, digits, '_' and '-' only;
+      with 'system' it defaults to the user name, set tmux_session for a user
+      name with other characters
+    quiet: true
+  loop: "{{ __multiplexer_tmux_autostart_users | rejectattr('scope', 'equalto', '') }}"
+  loop_control:
+    label: '{{ item.username }}'
+
+- name: Validate | Assert tmux configuration file paths
+  ansible.builtin.assert:
+    that:
+      - item.config_file is regex(__multiplexer_tmux_config_file_regex)
+    fail_msg: >-
+      multiplexer_users: tmux_config_file of '{{ item.username }}' must be an
+      absolute path of letters, digits and '_.@+,=:/-' (no spaces, quotes or
+      '%'), got '{{ item.config_file }}'
+    quiet: true
+  loop: "{{ __multiplexer_tmux_autostart_users | rejectattr('config_file', 'equalto', '') }}"
+  loop_control:
+    label: '{{ item.username }}'

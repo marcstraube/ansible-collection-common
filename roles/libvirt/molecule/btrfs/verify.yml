@@ -1,0 +1,199 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    #
+    # Load Variables
+    #
+
+    - name: Verify | Load common variables
+      ansible.builtin.include_vars:
+        file: '../../vars/main.yml'
+
+    - name: Verify | Load OS-specific variables
+      ansible.builtin.include_vars: '{{ item }}'
+      with_first_found:
+        - files:
+            - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+            - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+            - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+            - '{{ ansible_facts["distribution"] }}.yml'
+            - '{{ ansible_facts["os_family"] }}.yml'
+          paths:
+            - '../../vars'
+
+    #
+    # Test Environment
+    #
+
+    - name: Verify | Read filesystem type of /var/lib/libvirt
+      ansible.builtin.command:
+        argv: [stat, --file-system, --format, '%T', '/var/lib/libvirt']
+      register: __verify_fstype
+      changed_when: false
+
+    - name: Verify | Assert /var/lib/libvirt is on BTRFS
+      ansible.builtin.assert:
+        that:
+          - __verify_fstype.stdout == 'btrfs'
+        fail_msg: 'prepare.yml did not mount the BTRFS filesystem on /var/lib/libvirt'
+
+    #
+    # Image Directories
+    #
+
+    - name: Verify | Read image directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      register: __verify_dirs
+      loop:
+        - '/var/lib/libvirt/images'
+        - '/var/lib/libvirt/populated'
+        - '/var/lib/libvirt/cow'
+        - '/var/lib/libvirt/custom'
+
+    - name: Verify | Read attributes of the image directories
+      ansible.builtin.command:
+        argv: [lsattr, -d, '{{ item }}']
+      register: __verify_lsattr
+      loop:
+        - '/var/lib/libvirt/images'
+        - '/var/lib/libvirt/populated'
+        - '/var/lib/libvirt/cow'
+        - '/var/lib/libvirt/custom'
+      changed_when: false
+
+    - name: Verify | Read fstab entries of the image directories
+      ansible.builtin.command:
+        argv: [findmnt, --fstab, --noheadings, --mountpoint, '{{ item }}']
+      register: __verify_fstab
+      loop:
+        - '/var/lib/libvirt/images'
+        - '/var/lib/libvirt/cow'
+        - '/var/lib/libvirt/custom'
+      changed_when: false
+      failed_when: __verify_fstab.rc not in [0, 1]
+
+    - name: Verify | Set image directory facts
+      ansible.builtin.set_fact:
+        __verify_images: '{{ __verify_dirs.results[0].stat }}'
+        __verify_populated: '{{ __verify_dirs.results[1].stat }}'
+        __verify_cow: '{{ __verify_dirs.results[2].stat }}'
+        __verify_custom: '{{ __verify_dirs.results[3].stat }}'
+        __verify_attrs: >-
+          {{ __verify_lsattr.results | map(attribute='stdout')
+             | map('split', ' ') | map('first') | list }}
+
+    # Nested in place on a separate mount: a subvolume without an fstab entry
+    - name: Verify | Assert the image directory is a NoCOW subvolume
+      ansible.builtin.assert:
+        that:
+          - __verify_images.isdir
+          - not __verify_images.islnk
+          - __verify_images.inode == 256
+          - "'C' in __verify_attrs[0]"
+          - __verify_images.pw_name == __libvirt_images_dir_owner
+          - __verify_images.gr_name == __libvirt_images_dir_group
+          - __verify_images.mode == __libvirt_images_dir_mode
+          - __verify_fstab.results[0].rc == 1
+        fail_msg: >-
+          {{ {'inode': __verify_images.inode, 'attrs': __verify_attrs[0],
+              'owner': __verify_images.pw_name, 'group': __verify_images.gr_name,
+              'mode': __verify_images.mode,
+              'fstab': __verify_fstab.results[0].stdout} | to_json }}
+
+    - name: Verify | Read the image in the populated directory
+      ansible.builtin.slurp:
+        src: '/var/lib/libvirt/populated/guest.qcow2'
+      register: __verify_populated_image
+
+    # Left alone with its image; NoCOW only applies to new files
+    - name: Verify | Assert the populated directory stays a plain directory
+      ansible.builtin.assert:
+        that:
+          - __verify_populated.isdir
+          - __verify_populated.inode != 256
+          - "'C' in __verify_attrs[1]"
+          - __verify_populated.mode == '0711'
+          - __verify_populated_image.content | b64decode == "image\n"
+        fail_msg: >-
+          {{ {'inode': __verify_populated.inode, 'attrs': __verify_attrs[1],
+              'mode': __verify_populated.mode} | to_json }}
+
+    # Missing custom directory: created by the run (root, umask 022)
+    - name: Verify | Assert the copy-on-write image directory is a subvolume without NoCOW
+      ansible.builtin.assert:
+        that:
+          - __verify_cow.isdir
+          - __verify_cow.inode == 256
+          - "'C' not in __verify_attrs[2]"
+          - __verify_cow.pw_name == 'root'
+          - __verify_cow.gr_name == 'root'
+          - __verify_cow.mode == '0755'
+          - __verify_fstab.results[1].rc == 1
+        fail_msg: >-
+          {{ {'inode': __verify_cow.inode, 'attrs': __verify_attrs[2],
+              'owner': __verify_cow.pw_name, 'mode': __verify_cow.mode} | to_json }}
+
+    # Empty custom directory: the package owner and mode do not apply
+    - name: Verify | Assert the custom image directory keeps its owner and mode
+      ansible.builtin.assert:
+        that:
+          - __verify_custom.isdir
+          - __verify_custom.inode == 256
+          - "'C' in __verify_attrs[3]"
+          - __verify_custom.pw_name == 'nobody'
+          - __verify_custom.gr_name == 'nobody'
+          - __verify_custom.mode == '0750'
+          - __verify_fstab.results[2].rc == 1
+        fail_msg: >-
+          {{ {'inode': __verify_custom.inode, 'attrs': __verify_attrs[3],
+              'owner': __verify_custom.pw_name, 'group': __verify_custom.gr_name,
+              'mode': __verify_custom.mode} | to_json }}
+
+    #
+    # Snapshot Effect
+    #
+
+    # A snapshot of the filesystem holding the image directory shows the
+    # subvolume as an empty directory, so images stay out of it
+    - name: Verify | Put an image into the image directory
+      ansible.builtin.copy:
+        content: "image\n"
+        dest: '/var/lib/libvirt/images/molecule.qcow2'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Verify | Snapshot the filesystem
+      ansible.builtin.command:
+        cmd: 'btrfs subvolume snapshot -r /var/lib/libvirt /var/lib/libvirt/molecule-snapshot'
+        creates: '/var/lib/libvirt/molecule-snapshot'
+
+    - name: Verify | List the image directory in the snapshot
+      ansible.builtin.find:
+        paths: '/var/lib/libvirt/molecule-snapshot/images'
+        file_type: any
+        hidden: true
+      register: __verify_snapshot_images
+
+    - name: Verify | Check the snapshot
+      block:
+        - name: Verify | Assert the snapshot carries no images
+          ansible.builtin.assert:
+            that:
+              - __verify_snapshot_images.matched == 0
+            fail_msg: 'the snapshot of /var/lib/libvirt contains files from the image directory'
+      always:
+        - name: Verify | Delete the snapshot
+          ansible.builtin.command:
+            cmd: 'btrfs subvolume delete /var/lib/libvirt/molecule-snapshot'
+          changed_when: true
+
+        - name: Verify | Delete the test image
+          ansible.builtin.file:
+            path: '/var/lib/libvirt/images/molecule.qcow2'
+            state: absent

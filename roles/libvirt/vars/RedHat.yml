@@ -15,3 +15,6 @@ __libvirt_daemons:
   - 'virtnwfilterd'
   - 'virtsecretd'
   - 'virtstoraged'
+
+# Mode of the image directory, as libvirt-daemon-common ships it
+__libvirt_images_dir_mode: '0711'

@@ -532,12 +532,16 @@
     #
 
     # Only the tests with distribution false positives; the full scan takes
-    # minutes and warns about container limits (no kernel modules, no init)
-    - name: Verify | Run rkhunter script, file system and SSH checks
+    # minutes and warns about container limits (no kernel modules, no init).
+    # 'properties' runs the script check together with the hash and size
+    # checks, as the full scan does: with PKGMGR=DPKG/RPM rkhunter skips the
+    # script check for packaged files whose hash and size match the package
+    # database
+    - name: Verify | Run rkhunter file property, file system and SSH checks
       ansible.builtin.command:
         cmd: >-
           rkhunter --check --skip-keypress --nocolors
-          --enable scripts,filesystem,system_configs_ssh
+          --enable properties,filesystem,system_configs_ssh
       register: __rkhunter_scan
       changed_when: false
       # Exit code 1: warnings found, asserted below by name
@@ -552,17 +556,18 @@
       ansible.builtin.set_fact:
         __rkhunter_log_decoded: "{{ __rkhunter_log_content.content | b64decode }}"
 
-    - name: Verify | Assert script and hidden file checks ran
+    - name: Verify | Assert script, hash and hidden file checks ran
       ansible.builtin.assert:
         that:
           - __rkhunter_log_decoded is search('Checking for hidden files and directories +\\[ (None found|Warning) \\]')
-          - "'All file property checks are now being skipped' not in __rkhunter_log_decoded"
-        fail_msg: "rkhunter skipped the script or hidden file checks"
-        success_msg: "rkhunter ran the script and hidden file checks"
+          - "'all script replacement checks will be skipped' not in __rkhunter_log_decoded"
+          - "'All file hash checks will be skipped' not in __rkhunter_log_decoded"
+        fail_msg: "rkhunter skipped the script, hash or hidden file checks"
+        success_msg: "rkhunter ran the script, hash and hidden file checks"
 
     # The EL test images ship coreutils-single, whose commands are
-    # '#!/usr/bin/coreutils --coreutils-prog-shebang' scripts; EL hosts have
-    # the coreutils package with binaries
+    # '#!/usr/bin/coreutils --coreutils-prog-shebang' scripts; their hash and
+    # size match the RPM database, so the script check skips them
     - name: Verify | Assert no script warnings
       ansible.builtin.assert:
         that:
@@ -573,7 +578,6 @@
         __rkhunter_script_warnings: >-
           {{ __rkhunter_log_decoded.splitlines()
              | select('search', 'has been replaced by a script')
-             | reject('search', 'coreutils-prog-shebang')
              | list }}
 
     - name: Verify | Assert no warnings for hidden files of the distribution

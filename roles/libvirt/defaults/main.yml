@@ -26,3 +26,17 @@ libvirt_users: []
 # Start the default NAT network and enable its autostart. false disables the
 # autostart and stops the network; the definition is kept.
 libvirt_default_network_autostart: true
+
+#
+# Storage
+#
+
+# Directory of the default storage pool. On BTRFS the role turns it into a
+# subvolume with the NoCOW attribute. The role does not define the pool; the
+# path must match its target.
+libvirt_images_dir: '/var/lib/libvirt/images'
+
+# Set the NoCOW attribute on the image directory on BTRFS. false keeps
+# copy-on-write and checksums for new images; needed for a pool with
+# <cow state='yes'/>, whose build clears the attribute.
+libvirt_images_dir_nocow: true

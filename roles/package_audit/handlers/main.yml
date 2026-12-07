@@ -1,0 +1,16 @@
+---
+- name: Reload package audit systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  # Container-safety for molecule
+  failed_when: false
+  when: package_audit_enabled | bool
+
+- name: Restart package audit timer
+  ansible.builtin.systemd_service:
+    name: '{{ __package_audit_timer_name }}'
+    state: restarted
+  when:
+    - package_audit_timer_enabled | bool
+    # In check mode on a fresh host the timer unit does not exist yet
+    - not (ansible_check_mode and __package_audit_timer_unit | default({}) is changed)

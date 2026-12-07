@@ -1,0 +1,234 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# debsecan reads the Debian Security Tracker and accepts only Debian code
+# names; on Ubuntu or Mint it would report against the wrong data
+- name: Main | Validate the distribution
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] != 'Debian' or ansible_facts['distribution'] == 'Debian'
+    fail_msg: >-
+      package_audit supports only Debian in the Debian family
+      ({{ ansible_facts['distribution'] }} found): debsecan knows only the
+      Debian Security Tracker and Debian suites.
+    quiet: true
+  when: package_audit_enabled | bool
+  tags:
+    - always
+
+# Values end up in the audit script, the systemd environment file and the
+# curl configuration: no whitespace or line breaks, no relative or shallow
+# report directory
+- name: Main | Validate package_audit variables
+  ansible.builtin.assert:
+    that:
+      - package_audit_report_dir is string
+      - package_audit_report_dir is match('^(/[A-Za-z0-9._-]+){3,}\Z')
+      - package_audit_report_dir.split('/')[1] not in __package_audit_report_dir_denied
+      - package_audit_report_dir.split('/') is not contains('.')
+      - package_audit_report_dir.split('/') is not contains('..')
+      - package_audit_report_retention_days | string is match('^[0-9]+\Z')
+      - package_audit_report_retention_days | int >= 1
+      - package_audit_retry_attempts | string is match('^[0-9]+\Z')
+      - package_audit_retry_delay_minutes | string is match('^[0-9]+\Z')
+      - package_audit_retry_delay_minutes | int >= 1
+      - package_audit_run_timeout_minutes | string is match('^[0-9]+\Z')
+      - package_audit_run_timeout_minutes | int >= 1
+      - package_audit_debsecan_suite is string
+      - package_audit_debsecan_suite is match('^([a-z]+)?\Z')
+      - package_audit_proxy is string
+      - package_audit_proxy is match('^(https?://\S+)?\Z')
+      - package_audit_timer_oncalendar is string
+      - package_audit_timer_oncalendar | length > 0
+      - '"\n" not in package_audit_timer_oncalendar'
+      - '"\r" not in package_audit_timer_oncalendar'
+      - package_audit_timer_randomized_delay | string is match('^[0-9A-Za-z ]+\Z')
+    fail_msg: >-
+      Invalid package_audit settings: package_audit_report_dir must be an
+      absolute path with at least three levels of letters, digits, '.', '_'
+      and '-' (no '.' or '..' segment) outside
+      /{{ __package_audit_report_dir_denied | join(', /') }} (the role makes
+      it root:root 0750, so it must be a directory of its own; ProtectHome
+      hides /home and /root from the service),
+      package_audit_report_retention_days, package_audit_retry_delay_minutes
+      and package_audit_run_timeout_minutes whole numbers of at least 1,
+      package_audit_retry_attempts a whole number, package_audit_debsecan_suite empty or a
+      Debian code name (e.g. 'trixie'), package_audit_proxy empty or an
+      http(s):// URL without whitespace, and the timer settings single-line
+      systemd time values.
+    quiet: true
+  when: package_audit_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate package_audit Debian suite
+  ansible.builtin.assert:
+    that:
+      - (package_audit_debsecan_suite | default(ansible_facts['distribution_release'], true)) is match('^[a-z]+\Z')
+    fail_msg: >-
+      The release of this host ('{{ ansible_facts['distribution_release'] }}')
+      is no Debian code name; set package_audit_debsecan_suite to the code
+      name debsecan should use (e.g. 'trixie', 'sid').
+    quiet: true
+  when:
+    - package_audit_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  tags:
+    - always
+
+- name: Main | Validate package_audit email settings
+  ansible.builtin.assert:
+    that:
+      - package_audit_email_to is string
+      - package_audit_email_to is match('^[^\s-]\S*\Z')
+      - package_audit_email_subject is string
+      - '"\n" not in package_audit_email_subject'
+      - '"\r" not in package_audit_email_subject'
+    fail_msg: >-
+      package_audit_email_enabled needs package_audit_email_to as one address
+      without whitespace that does not start with '-', and a single-line
+      package_audit_email_subject.
+    quiet: true
+  when:
+    - package_audit_enabled | bool
+    - package_audit_email_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate package_audit webhook settings
+  ansible.builtin.assert:
+    that:
+      - package_audit_webhook_url is string
+      - package_audit_webhook_url is match('^https?://\S+\Z')
+      - package_audit_webhook_authorization is string
+      - '"\n" not in package_audit_webhook_authorization'
+      - '"\r" not in package_audit_webhook_authorization'
+      - package_audit_webhook_proxy is string
+      - package_audit_webhook_proxy is match('^(https?://\S+)?\Z')
+    fail_msg: >-
+      package_audit_webhook_enabled needs package_audit_webhook_url as an
+      http(s):// URL without whitespace, a single-line
+      package_audit_webhook_authorization (or empty) and
+      package_audit_webhook_proxy empty or an http(s):// URL without
+      whitespace.
+    quiet: true
+  when:
+    - package_audit_enabled | bool
+    - package_audit_webhook_enabled | bool
+  tags:
+    - always
+
+# The start limit that ends the retries must not refuse the next scheduled
+# run: the shortest gap between two timer runs (minus the randomized delay)
+# has to be longer than the start limit interval
+- name: Main | Read the timer schedule
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - calendar
+      - --iterations=10
+      - '{{ package_audit_timer_oncalendar }}'
+  register: __package_audit_calendar
+  changed_when: false
+  check_mode: false
+  when:
+    - package_audit_enabled | bool
+    - package_audit_timer_enabled | bool
+    - package_audit_retry_attempts | int > 0
+  tags:
+    - always
+
+- name: Main | Read the randomized delay
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - timespan
+      - '{{ package_audit_timer_randomized_delay }}'
+  register: __package_audit_timespan
+  changed_when: false
+  check_mode: false
+  when: __package_audit_calendar is not skipped
+  tags:
+    - always
+
+- name: Main | Validate the retries against the timer schedule
+  ansible.builtin.assert:
+    that:
+      - __package_audit_gap_minutes | float - __package_audit_random_minutes | float
+        > __package_audit_start_limit_interval_minutes | int
+    fail_msg: >-
+      The retries of a failed audit span
+      {{ __package_audit_start_limit_interval_minutes }} minutes
+      ((package_audit_retry_attempts + 2) * (package_audit_retry_delay_minutes
+      + package_audit_run_timeout_minutes)), but the timer runs every
+      {{ __package_audit_gap_minutes | float | round(1) }} minutes (minus a
+      randomized delay of up to {{ __package_audit_random_minutes | float | round(1) }}).
+      Lower the retry settings or schedule the timer less often.
+    quiet: true
+  vars:
+    __package_audit_gap_minutes: >-
+      {% set fmt = '%Y-%m-%d %H:%M:%S' %}
+      {% set elapses = __package_audit_calendar.stdout
+         | regex_findall('(?:Next elapse|Iter\\.|Iteration) #?[0-9]*: \\S+ ([0-9-]{10} [0-9:]{8})') %}
+      {% set gaps = [] %}
+      {% for i in range(1, elapses | length) %}
+      {%   set gap = (elapses[i] | to_datetime(fmt)) - (elapses[i - 1] | to_datetime(fmt)) %}
+      {%   set _ = gaps.append(gap.total_seconds() / 60) %}
+      {% endfor %}
+      {{ gaps | min if gaps else 0 }}
+    __package_audit_random_minutes: >-
+      {{ (__package_audit_timespan.stdout | regex_findall('s: ([0-9]+)') | first | int) / 60000000 }}
+  when: __package_audit_calendar is not skipped
+  tags:
+    - always
+
+# The Authorization header and the report travel in clear text over http://
+- name: Main | Warn about an Authorization header over plain HTTP
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: package_audit_webhook_url uses http:// to
+      {{ package_audit_webhook_url | urlsplit('hostname') }}; the
+      Authorization header and the report are sent in clear text. Use an
+      https:// URL.
+  when:
+    - package_audit_enabled | bool
+    - package_audit_webhook_enabled | bool
+    - package_audit_webhook_authorization | length > 0
+    - package_audit_webhook_url is match('http://')
+    - (package_audit_webhook_url | urlsplit('hostname')) not in ['localhost', '::1']
+    - not ((package_audit_webhook_url | urlsplit('hostname')) is match('127\\.'))
+  tags:
+    - package-audit
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: package_audit_enabled | bool
+  tags:
+    - package-audit
+    - package-audit:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: package_audit_enabled | bool
+  tags:
+    - package-audit
+    - package-audit:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: package_audit_enabled | bool
+  tags:
+    - package-audit
+    - package-audit:service

@@ -90,6 +90,12 @@ Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 | umask     | In pambase (no change) | In common-session (default) | In authselect profile     |
 | nullok    | replace system-auth    | replace common-auth         | authselect without-nullok |
 
+`pam_umask` (default `0077`) applies to every account. Per-user exceptions
+come from `users_list[].umask` of
+[`marcstraube.common.users`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/users/README.md),
+which applies to login shells only and is rendered into
+`/etc/profile.d/users-environment.sh`.
+
 ### Arch Linux
 
 Arch pambase (20230918+) already includes pam_faillock, pam_limits, pam_access,
@@ -110,6 +116,13 @@ via `authselect enable-feature` and deploys configuration files in
 `/etc/security/` which are not managed by authselect.
 
 ## References
+
+Related roles:
+
+- [marcstraube.common.users](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/users/README.md)
+  — per-user umask for login shells
+
+External:
 
 - [Linux-PAM](https://github.com/linux-pam/linux-pam) — Pluggable Authentication Modules project
 - [pam.conf(5)](https://man7.org/linux/man-pages/man5/pam.conf.5.html) — PAM configuration file reference

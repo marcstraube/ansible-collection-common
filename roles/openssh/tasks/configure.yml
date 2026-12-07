@@ -14,121 +14,111 @@
     group: root
     mode: '0700'
 
-- name: Configure | Ensure sshd_config includes config.d
-  ansible.builtin.lineinfile:
-    path: '{{ __openssh_server_config_file }}'
-    line: 'Include {{ __openssh_server_config_d_dir }}/*.conf'
-    insertbefore: BOF
-    state: present
-  notify: 'restart sshd'
+# sshd adds up the values of Port, ListenAddress, HostKey, HostCertificate,
+# AcceptEnv, AllowUsers, DenyUsers, AllowGroups and DenyGroups over
+# sshd_config and every drop-in, so a drop-in can widen the role's settings.
+# Every entry of the Include glob counts except 90-match.conf, the role's
+# own, whoever wrote it, symlinks included: sshd follows them as well.
+# Directories are left out. Placed before the templates, so the warning also shows
+# when the validation of sshd_config fails. The files stay unchanged.
+- name: Configure | Find drop-ins the role does not write
+  ansible.builtin.find:
+    paths: '{{ __openssh_server_config_d_dir }}'
+    patterns: '*.conf'
+    excludes: '90-match.conf'
+    file_type: any
+  register: __openssh_server_foreign_dropins
 
-- name: Configure | Remove default Subsystem directive from sshd_config
-  ansible.builtin.lineinfile:
-    path: '{{ __openssh_server_config_file }}'
-    regexp: '^\s*Subsystem\s+'
-    state: absent
-  notify: 'restart sshd'
+# sshd reads every file of the Include as root; a file the role cannot read
+# here (also a broken symlink or one to a directory) fails the run with its
+# path instead of hiding it from the check. slurp follows symlinks.
+- name: Configure | Read drop-ins the role does not write
+  ansible.builtin.slurp:
+    src: '{{ item.path }}'
+  loop: "{{ __openssh_server_foreign_dropins.files | rejectattr('isdir') | sort(attribute='path') }}"
+  loop_control:
+    label: '{{ item.path }}'
+  register: __openssh_server_foreign_dropins_content
 
-- name: Configure | SSH server - network settings
-  ansible.builtin.template:
-    src: 10-network.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/10-network.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
+# Keywords are case-insensitive and end at whitespace or '='. A Match line
+# starts a block that lasts to the end of its file (sshd_config(5)), so only
+# the lines before the first Match line are global. Include lines inside a
+# drop-in are not followed.
+- name: Configure | Collect additive keywords of foreign drop-ins
+  ansible.builtin.set_fact:
+    __openssh_server_foreign_additive: >-
+      {{ dict(__openssh_server_foreign_dropins_content.results | map(attribute='source')
+              | zip(__openssh_server_foreign_dropins_content.results | map(attribute='content')
+                    | map('b64decode')
+                    | map('regex_replace', '(?ims)^[ \t]*match(?=[ \t=]|$).*', '')
+                    | map('regex_findall', __keywords_regex)
+                    | map('map', 'lower') | map('unique')
+                    | map('map', 'extract', __keywords_canonical) | map('list')))
+         | dict2items(key_name='path', value_name='keywords')
+         | rejectattr('keywords', 'equalto', []) | list }}
+  vars:
+    __keywords:
+      - 'Port'
+      - 'ListenAddress'
+      - 'HostKey'
+      - 'HostCertificate'
+      - 'AcceptEnv'
+      - 'AllowUsers'
+      - 'DenyUsers'
+      - 'AllowGroups'
+      - 'DenyGroups'
+    __keywords_canonical: "{{ dict(__keywords | map('lower') | zip(__keywords)) }}"
+    __keywords_regex: "(?im)^[ \\t]*({{ __keywords | join('|') }})(?=[ \\t=])"
 
-- name: Configure | SSH server - authorized keys command
-  ansible.builtin.template:
-    src: 15-authorized-keys.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/15-authorized-keys.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
+- name: Configure | Warn about foreign drop-ins with additive keywords
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: sshd adds the values of these keywords in drop-ins the role
+      does not write to the role's values from sshd_config:
+      {% for file in __openssh_server_foreign_additive %}{{ file.path }}
+      ({{ file.keywords | join(', ') }}){{ '' if loop.last else '; ' }}{% endfor %}.
+      The role leaves these files unchanged. Remove the keywords from them or
+      set the values through the role, see "Drop-ins That Add Up" in the README
+      of marcstraube.common.openssh.
+  register: __openssh_server_foreign_additive_warning
+  when: __openssh_server_foreign_additive | length > 0
 
-- name: Configure | SSH server - host keys
-  ansible.builtin.template:
-    src: 20-hostkeys.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/20-hostkeys.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
+# A Match block overrides the role's settings for the connections it matches,
+# 'Match all' for every connection, while sshd_config shows the role's values.
+# Everything from the first Match line to the end of the file belongs to Match
+# blocks. Each keyword set there is listed once, in its first spelling; the
+# Match lines count as well, so a file whose blocks set nothing is still
+# listed. Comment lines are skipped.
+- name: Configure | Collect Match blocks of foreign drop-ins
+  ansible.builtin.set_fact:
+    __openssh_server_foreign_match: >-
+      {{ dict(__openssh_server_foreign_dropins_content.results | map(attribute='source')
+              | zip(__openssh_server_foreign_dropins_content.results | map(attribute='content')
+                    | map('b64decode')
+                    | map('regex_findall', '(?ims)^[ \t]*match(?=[ \t=]|$).*')
+                    | map('join')
+                    | map('regex_findall', '(?m)^[ \t]*([A-Za-z][A-Za-z0-9]*)(?=[ \t=]|$)')
+                    | map('unique') | map('list')))
+         | dict2items(key_name='path', value_name='keywords')
+         | rejectattr('keywords', 'equalto', []) | list }}
 
-- name: Configure | SSH server - cryptography
-  ansible.builtin.template:
-    src: 30-crypto.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/30-crypto.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
+- name: Configure | Warn about foreign drop-ins with Match blocks
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: drop-ins the role does not write contain Match blocks, which
+      override the role's settings for the connections they match ('Match
+      all' for every connection) while sshd_config shows the role's values:
+      {% for file in __openssh_server_foreign_match %}{{ file.path }}
+      ({{ file.keywords | reject('match', '(?i)match$') | join(', ')
+          | default('no keywords', true) }}){{ '' if loop.last else '; ' }}{% endfor %}.
+      The role leaves these files unchanged. Check the blocks, or move them
+      into openssh_server_match_blocks and delete the drop-in, see "Match
+      Blocks in Foreign Drop-ins" in the README of marcstraube.common.openssh.
+  register: __openssh_server_foreign_match_warning
+  when: __openssh_server_foreign_match | length > 0
 
-- name: Configure | SSH server - authentication
-  ansible.builtin.template:
-    src: 40-authentication.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/40-authentication.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
-- name: Configure | SSH server - access control
-  ansible.builtin.template:
-    src: 50-access.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/50-access.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
-- name: Configure | SSH server - session settings
-  ansible.builtin.template:
-    src: 60-session.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/60-session.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
-- name: Configure | SSH server - forwarding
-  ansible.builtin.template:
-    src: 70-forwarding.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/70-forwarding.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
-- name: Configure | SSH server - subsystems
-  ansible.builtin.template:
-    src: 80-subsystems.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/80-subsystems.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
-- name: Configure | SSH server - logging
-  ansible.builtin.template:
-    src: 85-logging.conf.j2
-    dest: '{{ __openssh_server_config_d_dir }}/85-logging.conf'
-    owner: root
-    group: root
-    mode: '0600'
-    validate: 'sshd -t -f %s'
-  notify: 'restart sshd'
-
+# Written before sshd_config, so validating sshd_config below checks the
+# Match blocks of this run together with the global settings.
 - name: Configure | SSH server - match blocks
   ansible.builtin.template:
     src: 90-match.conf.j2
@@ -145,6 +135,20 @@
     path: '{{ __openssh_server_config_d_dir }}/90-match.conf'
     state: absent
   when: openssh_server_match_blocks | length == 0 and not (openssh_server_sftp_chroot_enabled | default(false) | bool)
+  notify: 'restart sshd'
+
+# The whole file: global settings first, the Include of sshd_config.d last.
+# The validation reads the drop-ins through the Include, so a combination
+# sshd rejects never replaces the active file.
+- name: Configure | SSH server - sshd_config
+  ansible.builtin.template:
+    src: sshd_config.j2
+    dest: '{{ __openssh_server_config_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+    validate: 'sshd -t -f %s'
+    backup: true
   notify: 'restart sshd'
 
 - name: Configure | SSH banner

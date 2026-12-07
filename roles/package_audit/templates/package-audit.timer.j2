@@ -1,0 +1,15 @@
+{{ ansible_managed | default('Ansible managed') | comment }}
+#
+# Package Vulnerability Audit Systemd Timer
+#
+
+[Unit]
+Description=Package Vulnerability Audit Timer
+
+[Timer]
+OnCalendar={{ package_audit_timer_oncalendar }}
+Persistent=true
+RandomizedDelaySec={{ package_audit_timer_randomized_delay }}
+
+[Install]
+WantedBy=timers.target

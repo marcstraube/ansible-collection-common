@@ -8,6 +8,7 @@ port = {{ fail2ban_mysqld_port }}
 logpath = {{ fail2ban_mysqld_logpath }}
 maxretry = {{ fail2ban_mysqld_maxretry }}
 bantime = {{ fail2ban_mysqld_bantime }}
+findtime = {{ fail2ban_mysqld_findtime }}
 {% endif %}
 {% if fail2ban_postgresql_enabled %}
 
@@ -17,4 +18,5 @@ port = {{ fail2ban_postgresql_port }}
 logpath = {{ fail2ban_postgresql_logpath }}
 maxretry = {{ fail2ban_postgresql_maxretry }}
 bantime = {{ fail2ban_postgresql_bantime }}
+findtime = {{ fail2ban_postgresql_findtime }}
 {% endif %}

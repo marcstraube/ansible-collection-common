@@ -157,6 +157,21 @@ cd collections/ansible_collections/marcstraube/common
 molecule test -s docker -p docker-archlinux
 ```
 
+## Notes
+
+### BTRFS
+
+On btrfs the role turns `docker_data_root` into a subvolume with the NoCOW
+attribute through the shared entry point of
+[`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md).
+On a root filesystem with a snapper rollback layout the subvolume lies below the
+snapshot container, so it survives a rollback, and the role adds an fstab entry
+for it with the options of the root mount. Bind mounts and named volumes of
+containers live below the data root and inherit its mount options, so the entry
+has neither `nosuid` nor `nodev`. A populated directory is left alone and
+reported. Set `storage_subvolumes_enabled: false` to keep a plain directory and
+fstab unchanged; the role then only sets NoCOW.
+
 ## References
 
 - [Docker CE Installation](https://docs.docker.com/engine/install/)

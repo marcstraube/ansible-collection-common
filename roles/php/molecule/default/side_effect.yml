@@ -34,6 +34,11 @@
     php_fpm_pool_env:
       MOLECULE_FPM_ENV: 'global'
       HTTPS_PROXY: 'http://proxy.invalid:3128'
+    # Same rules as the converge: unchanged, so the re-run loads nothing
+    php_fpm_apparmor_paths:
+      - path: '/srv/molecule-php/app'
+      - path: '/var/molecule-php/data/'
+        mode: 'write'
     # Changed while php-fpm is already running: the ini drop-in is rewritten and
     # the workers must pick the new value up, which only happens if the role
     # queues a reload. verify.yml asserts both the file content and the reload.

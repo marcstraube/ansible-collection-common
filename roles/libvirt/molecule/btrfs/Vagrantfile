@@ -1,0 +1,26 @@
+# marcstraube.common.libvirt/molecule/btrfs/Vagrantfile
+# Arch Linux only — the scenario mounts a loop-backed BTRFS filesystem on
+# /var/lib/libvirt, which needs a real kernel instead of a container.
+#
+# MOLECULE_PLATFORM_NAME filters which VM to create.
+
+platform = ENV['MOLECULE_PLATFORM_NAME'] || ''
+
+Vagrant.configure("2") do |config|
+  config.vm.box_check_update = false
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  if platform.empty? || platform == "libvirt-btrfs-archlinux"
+    config.vm.define "libvirt-btrfs-archlinux" do |node|
+      node.vm.box = "marcstraube/archlinux-ansible"
+      node.vm.hostname = "libvirt-btrfs-archlinux"
+      node.vm.network "forwarded_port", guest: 22, host: 2222, id: "ssh", auto_correct: false
+
+      node.vm.provider "virtualbox" do |vb|
+        vb.memory = "1024"
+        vb.cpus = 1
+        vb.name = "molecule-libvirt-btrfs-archlinux"
+      end
+    end
+  end
+end

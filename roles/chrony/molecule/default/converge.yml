@@ -10,7 +10,22 @@
         options: 'iburst'
       - server: '0.pool.ntp.org'
         options: 'iburst'
+      # Authenticated source; verify checks that chronyd loaded key 10 for it
+      - server: '127.0.0.1'
+        options: 'iburst key 10'
     chrony_minsources: 1
+    # Test keys only; real keys belong in the vault
+    chrony_keys:
+      - id: 10
+        type: 'AES128'
+        key: 'HEX:00112233445566778899AABBCCDDEEFF'
+      - id: 20
+        type: 'SHA3-256'
+        key: 'HEX:00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF'
+      - id: 30
+        key: 'molecule-ascii-key'
+    # chrony_keys takes precedence: no key is generated
+    chrony_generate_keys: true
 
   tasks:
     - name: Converge | Include chrony role  # noqa: role-name[path]

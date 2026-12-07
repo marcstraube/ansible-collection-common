@@ -1,0 +1,274 @@
+{{ ansible_managed | default('Ansible managed') | comment }}
+
+# sshd keeps the first value it reads for most keywords (sshd_config(5)). The
+# global settings below come before the Include at the end of this file, so
+# global lines in drop-ins of the distribution or of other roles cannot change
+# these single-value settings. A Match block in any drop-in still overrides
+# them for the connections it matches, Match all for every connection. Port,
+# ListenAddress, HostKey, HostCertificate, AcceptEnv, AllowUsers, DenyUsers,
+# AllowGroups and DenyGroups add up over all files: values from drop-ins are
+# added to the ones below.
+
+# Network
+
+Port {{ openssh_server_port }}
+{% for port in openssh_server_additional_ports %}
+Port {{ port }}
+{% endfor %}
+
+AddressFamily {{ openssh_server_address_family }}
+{% for addr in openssh_server_listen_addresses %}
+ListenAddress {{ addr }}
+{% endfor %}
+
+TCPKeepAlive {{ openssh_server_tcp_keep_alive | ternary('yes', 'no') }}
+
+# Authorized keys command
+
+{% if openssh_server_userdb_authorized_keys | bool %}
+{%   set __userdb_command = __openssh_userdbctl ~ ' ssh-authorized-keys %u' %}
+{%   if openssh_server_authorized_keys_command | length > 0 %}
+{%     set __userdb_command = __userdb_command ~ ' --chain ' ~ openssh_server_authorized_keys_command %}
+{%   endif %}
+AuthorizedKeysCommand {{ __userdb_command }}
+AuthorizedKeysCommandUser root
+{% elif openssh_server_authorized_keys_command | length > 0 %}
+AuthorizedKeysCommand {{ openssh_server_authorized_keys_command }}
+AuthorizedKeysCommandUser {{ openssh_server_authorized_keys_command_user }}
+{% else %}
+{#   sshd -t accepts 'none', but sshd does not treat it as unset and logs an
+     error for every offered key that is not in an authorized keys file.
+     /usr/bin/true overrides drop-ins such as systemd's userdb one and
+     returns no keys. #}
+AuthorizedKeysCommand /usr/bin/true
+AuthorizedKeysCommandUser nobody
+{% endif %}
+
+# Host keys
+
+{% for keytype in openssh_server_host_key_types %}
+HostKey {{ __openssh_host_keys_dir }}/ssh_host_{{ keytype }}_key
+{% endfor %}
+
+# Cryptography
+{#- Derive algorithm lists from host key types when set to 'auto' -#}
+{%- if openssh_server_host_key_algorithms == 'auto' -%}
+{%   set _hka = [] %}
+{%   for keytype in openssh_server_host_key_types %}
+{%     if keytype in openssh_server_algorithm_map %}
+{%       for alg in openssh_server_algorithm_map[keytype]['host_key'] %}
+{%         if alg not in _hka %}
+{%           set _ = _hka.append(alg) %}
+{%         endif %}
+{%       endfor %}
+{%     endif %}
+{%   endfor %}
+{%- else -%}
+{%   set _hka = openssh_server_host_key_algorithms %}
+{%- endif -%}
+
+{%- if openssh_server_ca_signature_algorithms == 'auto' -%}
+{%   set _casa = [] %}
+{%   for keytype in openssh_server_host_key_types %}
+{%     if keytype in openssh_server_algorithm_map %}
+{%       for alg in openssh_server_algorithm_map[keytype]['ca_signature'] %}
+{%         if alg not in _casa %}
+{%           set _ = _casa.append(alg) %}
+{%         endif %}
+{%       endfor %}
+{%     endif %}
+{%   endfor %}
+{%- else -%}
+{%   set _casa = openssh_server_ca_signature_algorithms %}
+{%- endif -%}
+
+{%- if openssh_server_hostbased_accepted_algorithms == 'auto' -%}
+{%   set _hbaa = [] %}
+{%   for keytype in openssh_server_host_key_types %}
+{%     if keytype in openssh_server_algorithm_map %}
+{%       for alg in openssh_server_algorithm_map[keytype]['host_key'] %}
+{%         if alg not in _hbaa %}
+{%           set _ = _hbaa.append(alg) %}
+{%         endif %}
+{%       endfor %}
+{%     endif %}
+{%   endfor %}
+{%- else -%}
+{%   set _hbaa = openssh_server_hostbased_accepted_algorithms %}
+{%- endif -%}
+
+{%- if openssh_server_pubkey_accepted_algorithms == 'auto' -%}
+{%   set _pkaa = [] %}
+{%   for keytype in openssh_server_host_key_types %}
+{%     if keytype in openssh_server_algorithm_map %}
+{%       for alg in openssh_server_algorithm_map[keytype]['host_key'] %}
+{%         if alg not in _pkaa %}
+{%           set _ = _pkaa.append(alg) %}
+{%         endif %}
+{%       endfor %}
+{%     endif %}
+{%   endfor %}
+{%- else -%}
+{%   set _pkaa = openssh_server_pubkey_accepted_algorithms %}
+{%- endif %}
+
+{% if __openssh_required_rsa_size_supported | default(true) and openssh_server_required_rsa_size is defined %}
+
+RequiredRSASize {{ openssh_server_required_rsa_size }}
+{% endif %}
+{% if openssh_server_kex_algorithms | length > 0 %}
+
+KexAlgorithms {{ openssh_server_kex_algorithms | join(',') }}
+{% endif %}
+{% if openssh_server_ciphers | length > 0 %}
+
+Ciphers {{ openssh_server_ciphers | join(',') }}
+{% endif %}
+{% if openssh_server_macs | length > 0 %}
+
+MACs {{ openssh_server_macs | join(',') }}
+{% endif %}
+{% if _hka | length > 0 %}
+
+HostKeyAlgorithms {{ _hka | join(',') }}
+{% endif %}
+{% if _casa | length > 0 %}
+
+CASignatureAlgorithms {{ _casa | join(',') }}
+{% endif %}
+{% if _hbaa | length > 0 %}
+
+HostbasedAcceptedAlgorithms {{ _hbaa | join(',') }}
+{% endif %}
+{% if _pkaa | length > 0 %}
+
+PubkeyAcceptedAlgorithms {{ _pkaa | join(',') }}
+{% endif %}
+
+# Authentication
+
+LoginGraceTime {{ openssh_server_login_grace_time }}
+PermitRootLogin {{ openssh_server_permit_root_login }}
+StrictModes {{ openssh_server_strict_modes | ternary('yes', 'no') }}
+MaxAuthTries {{ openssh_server_max_auth_tries }}
+MaxSessions {{ openssh_server_max_sessions }}
+MaxStartups {{ openssh_server_max_startups }}
+{% if openssh_server_authentication_methods | length > 0 %}
+
+AuthenticationMethods {{ openssh_server_authentication_methods }}
+{% endif %}
+
+PubkeyAuthentication {{ openssh_server_pubkey_authentication | ternary('yes', 'no') }}
+HostbasedAuthentication {{ openssh_server_hostbased_authentication | ternary('yes', 'no') }}
+PasswordAuthentication {{ openssh_server_password_authentication | ternary('yes', 'no') }}
+PermitEmptyPasswords {{ openssh_server_permit_empty_passwords | ternary('yes', 'no') }}
+KbdInteractiveAuthentication {{ openssh_server_kbd_interactive_authentication | ternary('yes', 'no') }}
+UsePAM {{ openssh_server_use_pam | ternary('yes', 'no') }}
+
+AuthorizedKeysFile {{ openssh_server_authorized_keys_file }}{% for file in openssh_server_authorized_keys_files %} {{ file }}{% endfor %}
+
+{% if openssh_server_trusted_user_ca_keys | length > 0 %}
+
+TrustedUserCAKeys {{ openssh_server_trusted_user_ca_keys }}
+{% endif %}
+{% if openssh_server_revoked_keys | length > 0 %}
+
+RevokedKeys {{ openssh_server_revoked_keys }}
+{% endif %}
+{% if openssh_server_allow_users | length > 0 or openssh_server_deny_users | length > 0 or openssh_server_allow_groups | length > 0 or openssh_server_deny_groups | length > 0 %}
+
+# Access control
+{% endif %}
+{% if openssh_server_allow_users | length > 0 %}
+
+AllowUsers {{ openssh_server_allow_users | join(' ') }}
+{% endif %}
+{% if openssh_server_deny_users | length > 0 %}
+
+DenyUsers {{ openssh_server_deny_users | join(' ') }}
+{% endif %}
+{% if openssh_server_allow_groups | length > 0 %}
+
+AllowGroups {{ openssh_server_allow_groups | join(' ') }}
+{% endif %}
+{% if openssh_server_deny_groups | length > 0 %}
+
+DenyGroups {{ openssh_server_deny_groups | join(' ') }}
+{% endif %}
+
+# Session
+
+ClientAliveInterval {{ openssh_server_client_alive_interval }}
+ClientAliveCountMax {{ openssh_server_client_alive_count_max }}
+
+PrintMotd {{ openssh_server_print_motd | ternary('yes', 'no') }}
+{% if __openssh_print_lastlog_supported | default(true) %}
+PrintLastLog {{ openssh_server_print_lastlog | ternary('yes', 'no') }}
+{% endif %}
+{% if openssh_server_banner_enabled | bool %}
+Banner {{ openssh_server_banner_file }}
+{% else %}
+Banner none
+{% endif %}
+
+Compression {{ openssh_server_compression }}
+UseDNS {{ openssh_server_use_dns | ternary('yes', 'no') }}
+{% if openssh_server_version_addendum | length > 0 %}
+
+VersionAddendum {{ openssh_server_version_addendum }}
+{% endif %}
+{% if __openssh_unused_connection_timeout_supported | default(false) and openssh_server_unused_connection_timeout | length > 0 %}
+
+UnusedConnectionTimeout {{ openssh_server_unused_connection_timeout }}
+{% endif %}
+{% if __openssh_channel_timeout_supported | default(false) and openssh_server_channel_timeout | length > 0 %}
+
+ChannelTimeout {{ openssh_server_channel_timeout }}
+{% endif %}
+{% if __openssh_per_source_penalties_supported | default(false) and openssh_server_per_source_penalties | length > 0 %}
+
+PerSourcePenalties {{ openssh_server_per_source_penalties | join(',') }}
+{% endif %}
+{% if __openssh_per_source_penalties_supported | default(false) and openssh_server_per_source_net_block_size | length > 0 %}
+
+PerSourceNetBlockSize {{ openssh_server_per_source_net_block_size }}
+{% endif %}
+{% for line in openssh_server_extra_sshd_config %}
+
+{{ line }}
+{% endfor %}
+
+# Forwarding
+
+AllowTcpForwarding {{ openssh_server_allow_tcp_forwarding | ternary('yes', 'no') }}
+AllowAgentForwarding {{ openssh_server_allow_agent_forwarding | ternary('yes', 'no') }}
+AllowStreamLocalForwarding {{ openssh_server_allow_stream_local_forwarding | ternary('yes', 'no') if openssh_server_allow_stream_local_forwarding is sameas true or openssh_server_allow_stream_local_forwarding is sameas false else openssh_server_allow_stream_local_forwarding }}
+PermitTunnel {{ openssh_server_permit_tunnel | ternary('yes', 'no') if openssh_server_permit_tunnel is sameas true or openssh_server_permit_tunnel is sameas false else openssh_server_permit_tunnel }}
+GatewayPorts {{ openssh_server_gateway_ports | ternary('yes', 'no') }}
+
+X11Forwarding {{ openssh_server_x11_forwarding | ternary('yes', 'no') }}
+{% if openssh_server_x11_forwarding | bool %}
+X11DisplayOffset {{ openssh_server_x11_display_offset }}
+X11UseLocalhost {{ openssh_server_x11_use_localhost | ternary('yes', 'no') }}
+{% endif %}
+{% if openssh_server_sftp_enabled | bool %}
+
+# Subsystems
+
+Subsystem sftp {{ __openssh_sftp_server }}
+{% endif %}
+
+# Logging
+
+SyslogFacility {{ openssh_server_syslog_facility }}
+LogLevel {{ openssh_server_log_level }}
+{% if openssh_server_accept_env | length > 0 %}
+
+# Environment
+
+AcceptEnv {{ openssh_server_accept_env | join(' ') }}
+{% endif %}
+
+# Drop-ins: settings this file leaves unset, and Match blocks
+
+Include {{ __openssh_server_config_d_dir }}/*.conf

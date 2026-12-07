@@ -91,6 +91,15 @@ multiplexer_zellij_config:
 #   true  — clone TPM to ~/.tmux/plugins/tpm and add run line to tmux.conf
 #   false — no plugin manager
 #
+# tmux_autostart starts a tmux server for the user with systemd (see
+# multiplexer_user_tmux_autostart); mode does not apply to it:
+#   tmux_session     — session name ('system', default: the user name) or
+#                      socket name ('user', default: 'default')
+#   tmux_config_file — configuration file of this server instead of
+#                      /etc/tmux.conf and the user's file (absolute path)
+#   linger           — with 'user': enable lingering, so the server starts
+#                      at boot (default: false; never disabled by the role)
+#
 # Example:
 #   multiplexer_users:
 #     - username: 'johndoe'
@@ -102,6 +111,12 @@ multiplexer_zellij_config:
 #         mouse: false
 #       zellij_config:
 #         theme: 'catppuccin'
+#       tmux_autostart: 'user'
+#       linger: true
+#     - username: 'ops'
+#       mode: 'disabled'
+#       tmux_autostart: 'system'
+#       tmux_session: 'main'
 #     - username: 'guest'
 #       mode: 'disabled'
 multiplexer_users: []
@@ -114,3 +129,10 @@ multiplexer_user_config_merge: true
 
 # Default TPM setting for per-user tmux config
 multiplexer_user_tpm_enabled: false
+
+# Default tmux server autostart when a user entry has no 'tmux_autostart':
+#   ''       — no tmux server is started by systemd
+#   'system' — system service tmux-autostart@<user>.service, runs from boot
+#   'user'   — socket and service in the user's systemd instance, run from
+#              login (from boot with 'linger: true')
+multiplexer_user_tmux_autostart: ''

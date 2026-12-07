@@ -1,30 +1,19 @@
 ---
-# NoCOW for database directory
+# NoCOW for the database directory, through the shared entry point of
+# marcstraube.common.storage
 
-- name: BTRFS | Check if /var/lib/rkhunter/db is on BTRFS
-  ansible.builtin.command:
-    cmd: stat -f -c %T /var/lib/rkhunter/db
-  register: __rkhunter_db_fstype
-  changed_when: false
-  check_mode: false
-  failed_when: false
-
-- name: BTRFS | Check NoCOW attribute on rkhunter database directory
-  ansible.builtin.command:
-    cmd: lsattr -d /var/lib/rkhunter/db
-  register: __rkhunter_lsattr
-  changed_when: false
-  check_mode: false
-  failed_when: false
-  when: __rkhunter_db_fstype.stdout | default('') == 'btrfs'
-
-# Only sets the attribute; owner and mode stay with the task or package
-# that creates the directory.
-- name: BTRFS | Set NoCOW attribute on rkhunter database directory  # noqa: risky-file-permissions
-  ansible.builtin.file:
-    path: /var/lib/rkhunter/db
-    state: directory
-    attributes: '+C'
-  when:
-    - __rkhunter_db_fstype.stdout | default('') == 'btrfs'
-    - "'C' not in (__rkhunter_lsattr.stdout | default(''))"
+- name: BTRFS | Set NoCOW on the rkhunter database directory
+  ansible.builtin.include_role:
+    name: marcstraube.common.storage
+    tasks_from: subvolume.yml
+    apply:
+      tags:
+        - rkhunter
+        - rkhunter:install
+  vars:
+    storage_subvolume_path: '/var/lib/rkhunter/db'
+    storage_subvolume_owner: 'root'
+    storage_subvolume_group: 'root'
+    storage_subvolume_mode: '0700'
+    storage_subvolume_create: false
+    storage_subvolume_nocow: true

@@ -20,3 +20,11 @@
     name: '{{ __chrony_service_name }}'
     state: reloaded
   when: chrony_service_enabled | bool
+
+# chronyd re-reads the key file on 'chronyc rekey'; listed after the restart,
+# so a run that changes chrony.conf and the keys rekeys the new process
+- name: Rekey chrony
+  ansible.builtin.command:
+    cmd: chronyc rekey
+  changed_when: true
+  when: chrony_service_enabled | bool

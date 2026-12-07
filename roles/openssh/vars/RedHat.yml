@@ -17,6 +17,12 @@ __openssh_host_keys_dir: '/etc/ssh'
 
 __openssh_sftp_server: '/usr/libexec/openssh/sftp-server'
 
+# Syslog facility of the package's 50-redhat.conf (/var/log/secure)
+__openssh_server_syslog_facility: 'AUTHPRIV'
+
+# The packaged sshd_config accepts no client environment
+__openssh_server_accept_env: []
+
 __openssh_userdbctl: '/usr/bin/userdbctl'
 
 __openssh_ssh_audit_package: 'ssh-audit'

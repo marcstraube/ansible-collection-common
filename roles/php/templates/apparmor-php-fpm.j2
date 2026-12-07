@@ -1,0 +1,23 @@
+{{ ansible_managed | comment }}
+# marcstraube.common.php: php_fpm_apparmor_paths
+# Included by the php-fpm profile: directories of PHP applications
+# (php_fpm_apparmor_paths), by their real path; the comment above each pair
+# of rules names the configured path and the path it resolved to. read
+# covers the directory and everything below it; write also creates,
+# changes, deletes and locks files below it.
+{#- The real path of an entry, with the characters that have a meaning in
+    AppArmor rules escaped #}
+{%- macro path(index) -%}
+{{ __php_apparmor_realpath.stdout_lines[index] | regex_replace('([\\\\"*?\\[\\]{}^])', '\\\\\\1') }}
+{%- endmacro %}
+
+{% for __entry in php_fpm_apparmor_paths %}
+# {{ __entry.path }} -> {{ __php_apparmor_realpath.stdout_lines[loop.index0] }}
+{% if __entry.mode | default('read') == 'write' %}
+"{{ path(loop.index0) }}/" rw,
+"{{ path(loop.index0) }}/**" rwk,
+{% else %}
+"{{ path(loop.index0) }}/" r,
+"{{ path(loop.index0) }}/**" r,
+{% endif %}
+{% endfor %}

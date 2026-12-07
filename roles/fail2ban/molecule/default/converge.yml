@@ -12,6 +12,8 @@
     # SSH DDoS jail
     fail2ban_sshd_ddos_enabled: true
     fail2ban_sshd_ddos_maxretry: 4
+    # Own detection window; the other jails keep fail2ban_findtime
+    fail2ban_sshd_ddos_findtime: '1h'
     # Custom ignoreip
     fail2ban_ignoreip:
       - '127.0.0.1/8'

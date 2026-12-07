@@ -133,6 +133,20 @@ jobs:
           sudo chmod +x /usr/bin/crun
           crun --version
 
+      - name: Unload the runner's AppArmor profiles that confine test containers
+        # AppArmor attaches profiles by path, so the runner's enforcing
+        # profiles also confine the same binaries inside the test containers:
+        # - usr.sbin.chronyd: systemd cannot stop chronyd, and chronyd cannot
+        #   answer chronyc on its Unix socket
+        # - unix-chkpwd: lacks dac_read_search, so the PAM helper cannot read
+        #   an /etc/shadow with mode 0000 (Rocky) and user@.service fails
+        run: |
+          for profile in usr.sbin.chronyd unix-chkpwd; do
+            if [ -e "/etc/apparmor.d/$profile" ]; then
+              sudo apparmor_parser -R "/etc/apparmor.d/$profile"
+            fi
+          done
+
       - name: Run Molecule test
         working-directory: roles/${{ matrix.role }}
         run: molecule test
@@ -354,6 +368,20 @@ jobs:
             "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-amd64"
           sudo chmod +x /usr/bin/crun
           crun --version
+
+      - name: Unload the runner's AppArmor profiles that confine test containers
+        # AppArmor attaches profiles by path, so the runner's enforcing
+        # profiles also confine the same binaries inside the test containers:
+        # - usr.sbin.chronyd: systemd cannot stop chronyd, and chronyd cannot
+        #   answer chronyc on its Unix socket
+        # - unix-chkpwd: lacks dac_read_search, so the PAM helper cannot read
+        #   an /etc/shadow with mode 0000 (Rocky) and user@.service fails
+        run: |
+          for profile in usr.sbin.chronyd unix-chkpwd; do
+            if [ -e "/etc/apparmor.d/$profile" ]; then
+              sudo apparmor_parser -R "/etc/apparmor.d/$profile"
+            fi
+          done
 
       - name: Run Molecule test
         working-directory: roles/${{ matrix.role }}

@@ -10,3 +10,6 @@ __libvirt_packages:
 # Monolithic daemon
 __libvirt_daemons:
   - 'libvirtd'
+
+# Mode of the image directory, as the libvirt package ships it
+__libvirt_images_dir_mode: '0755'

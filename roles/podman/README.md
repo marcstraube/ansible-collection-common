@@ -53,12 +53,18 @@ overrides if needed.
 | `podman_subid_count`                      | `65536` | Default subuid/subgid range size                        |
 | `podman_rootless_btrfs_subvolume_enabled` | `true`  | NoCOW subvolume for `~/.local/share/containers` (BTRFS) |
 
-On a BTRFS home the role turns `~/.local/share/containers` of every listed
-user into its own subvolume with the NoCOW attribute, the same treatment
-`podman_storage_root` gets. A nested subvolume is not part of snapshots of
-the home, so container images and layers stay out of them, and NoCOW removes
-the copy-on-write overhead from the overlay writes. As with `graphroot`,
-NoCOW disables BTRFS checksums for these files.
+On a BTRFS home the role turns `~/.local/share/containers` of every listed user
+into its own subvolume with the NoCOW attribute, the same treatment
+`podman_storage_root` gets. Both go through the shared entry point of
+[`marcstraube.common.storage`](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md):
+on a root filesystem with a snapper rollback layout, `podman_storage_root`
+becomes a subvolume below the snapshot container, mounted through fstab without
+`nosuid` and `nodev` (container volumes and bind mounts inherit the mount
+options), so it survives a rollback; the rootless storage stays nested in the
+home. A nested subvolume is not part of snapshots of the home, so container
+images and layers stay out of them, and NoCOW removes the copy-on-write overhead
+from the overlay writes. As with `graphroot`, NoCOW disables BTRFS checksums for
+these files.
 
 The subvolume is created only when the directory is missing or empty. An
 existing user with populated storage keeps a plain directory; to move such a
@@ -206,6 +212,13 @@ molecule test
 Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 
 ## References
+
+Related roles:
+
+- [marcstraube.common.storage](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/storage/README.md)
+  — shared entry point for the storage subvolumes
+
+External:
 
 - [Podman](https://podman.io/) — daemonless container engine
 - [Podman Documentation](https://docs.podman.io/) — official documentation and tutorials

@@ -7,6 +7,7 @@ port = {{ fail2ban_sshd_port }}
 logpath = {{ fail2ban_sshd_logpath }}
 maxretry = {{ fail2ban_sshd_maxretry }}
 bantime = {{ fail2ban_sshd_bantime }}
+findtime = {{ fail2ban_sshd_findtime }}
 mode = {{ fail2ban_sshd_mode }}
 {% if fail2ban_sshd_ddos_enabled %}
 
@@ -16,5 +17,6 @@ port = {{ fail2ban_sshd_ddos_port }}
 logpath = {{ fail2ban_sshd_logpath }}
 maxretry = {{ fail2ban_sshd_ddos_maxretry }}
 bantime = {{ fail2ban_sshd_ddos_bantime }}
+findtime = {{ fail2ban_sshd_ddos_findtime }}
 filter = sshd[mode=ddos]
 {% endif %}

@@ -33,8 +33,35 @@
     php_fpm_pool_env:
       MOLECULE_FPM_ENV: 'global'
       HTTPS_PROXY: 'http://proxy.invalid:3128'
+    # Rules for the php-fpm AppArmor profile (Arch, Debian): a directory to
+    # read and one to write, reached through a symlink with a trailing slash,
+    # so the rules can only name /srv/molecule-php/data if the role resolves
+    # the path. EL has no profile and gets no rules.
+    php_fpm_apparmor_paths:
+      - path: '/srv/molecule-php/app'
+      - path: '/var/molecule-php/data/'
+        mode: 'write'
 
   pre_tasks:
+    - name: Converge | Create the directories of the AppArmor rules
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /srv/molecule-php/app
+        - /srv/molecule-php/data
+
+    - name: Converge | Link the directories of the AppArmor rules
+      ansible.builtin.file:
+        src: /srv/molecule-php
+        dest: /var/molecule-php
+        state: link
+        owner: root
+        group: root
+
     # Multi-version: add second PHP version on Debian.
     # RedHat multi-version requires the Remi opt-in (AppStream streams are
     # exclusive) and is exercised in a separate scenario.

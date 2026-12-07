@@ -18,3 +18,17 @@ __libvirt_socket_suffixes:
 # Units derived from the daemon list in the OS-specific vars file
 __libvirt_service_units: "{{ __libvirt_daemons | product(['.service']) | map('join') | list }}"
 __libvirt_socket_units: "{{ __libvirt_daemons | product(__libvirt_socket_suffixes) | map('join') | list }}"
+
+# Image directory the packages ship; only this path gets their owner, group
+# and mode (the mode is in the OS-specific vars files)
+__libvirt_images_dir_package_path: '/var/lib/libvirt/images'
+__libvirt_images_dir_owner: 'root'
+__libvirt_images_dir_group: 'root'
+
+# libvirt_images_dir names the package path, without trailing or doubled
+# slashes
+__libvirt_images_dir_is_package: >-
+  {{ (libvirt_images_dir
+      | regex_replace('/{2,}', '/')
+      | regex_replace('(?<=.)/\Z', ''))
+     == __libvirt_images_dir_package_path }}

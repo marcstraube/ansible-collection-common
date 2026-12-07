@@ -54,13 +54,60 @@
         fail_msg: '/etc/ssh/sshd_config.d missing or wrong permissions'
 
     #
-    # Configuration Files Exist
+    # sshd_config
     #
 
-    - name: Verify | Check all config snippets exist
+    - name: Verify | Stat sshd_config
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config
+      register: __openssh_sshd_config_stat
+
+    - name: Verify | Assert sshd_config owner and mode
+      ansible.builtin.assert:
+        that:
+          - __openssh_sshd_config_stat.stat.exists
+          - __openssh_sshd_config_stat.stat.pw_name == 'root'
+          - __openssh_sshd_config_stat.stat.mode == '0600'
+        fail_msg: '/etc/ssh/sshd_config missing, not owned by root or not 0600'
+
+    - name: Verify | Read sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: __openssh_sshd_config_content
+
+    - name: Verify | Set sshd_config directive lines
+      ansible.builtin.set_fact:
+        __openssh_sshd_config_directives: >-
+          {{ (__openssh_sshd_config_content.content | b64decode).splitlines()
+             | reject('match', '^\s*(#|$)') | list }}
+
+    # The global settings come first and the Include last, so drop-ins cannot
+    # change them; a Match line before the Include would capture the rest
+    - name: Verify | Assert sshd_config layout
+      ansible.builtin.assert:
+        that:
+          - "'Ansible managed' in (__openssh_sshd_config_content.content | b64decode)"
+          - __openssh_sshd_config_directives | last == 'Include /etc/ssh/sshd_config.d/*.conf'
+          - __openssh_sshd_config_directives | select('match', '(?i)\s*(Match|Include)\s') | list | length == 1
+          - "'PermitRootLogin no' in __openssh_sshd_config_directives"
+          - "'Subsystem sftp ' ~ __openssh_sftp_server in __openssh_sshd_config_directives"
+        fail_msg: >-
+          sshd_config does not end with the Include of sshd_config.d, holds a
+          Match line or misses a role setting: {{ __openssh_sshd_config_directives | to_json }}
+
+    - name: Verify | Assert PrintLastLog absent on platforms where removed
+      ansible.builtin.assert:
+        that:
+          - __openssh_sshd_config_directives | select('match', 'PrintLastLog') | list | length == 0
+        fail_msg: 'PrintLastLog should not be present on this platform'
+      when: not (__openssh_print_lastlog_supported | bool)
+
+    # The role writes its global settings to sshd_config only. The converge
+    # left 85-logging.conf of an earlier version, which the role must keep.
+    - name: Verify | Stat drop-ins of earlier role versions
       ansible.builtin.stat:
         path: '/etc/ssh/sshd_config.d/{{ item }}'
-      register: __openssh_config_files
+      register: __openssh_old_dropins
       loop:
         - '10-network.conf'
         - '15-authorized-keys.conf'
@@ -71,47 +118,150 @@
         - '60-session.conf'
         - '70-forwarding.conf'
         - '80-subsystems.conf'
-        - '85-logging.conf'
-        - '90-match.conf'
 
-    - name: Verify | Assert all config snippets exist
+    - name: Verify | Assert no drop-ins of earlier role versions
       ansible.builtin.assert:
         that:
-          - item.stat.exists
-          - item.stat.mode == '0600'
-        fail_msg: '{{ item.item }} missing or wrong permissions'
-      loop: '{{ __openssh_config_files.results }}'
+          - not item.stat.exists
+        fail_msg: '{{ item.item }} written although sshd_config holds the global settings'
+      loop: '{{ __openssh_old_dropins.results }}'
       loop_control:
         label: '{{ item.item }}'
 
-    #
-    # Authentication Config Content
-    #
-
-    - name: Verify | Read authentication config
+    - name: Verify | Read the drop-in of an earlier version left by the converge
       ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/40-authentication.conf
-      register: __openssh_auth_content
+        src: /etc/ssh/sshd_config.d/85-logging.conf
+      register: __openssh_old_logging
 
-    - name: Verify | Assert authentication settings
+    - name: Verify | Assert the role left the drop-in of an earlier version as it was
       ansible.builtin.assert:
         that:
-          - "'PermitRootLogin no' in (__openssh_auth_content.content | b64decode)"
-          - "'PasswordAuthentication no' in (__openssh_auth_content.content | b64decode)"
-          - "'MaxAuthTries 3' in (__openssh_auth_content.content | b64decode)"
-          - "'KbdInteractiveAuthentication no' in (__openssh_auth_content.content | b64decode)"
-          - "'UsePAM yes' in (__openssh_auth_content.content | b64decode)"
-        fail_msg: 'Authentication config incorrect'
+          - (__openssh_old_logging.content | b64decode).splitlines() == ['SyslogFacility AUTH', 'LogLevel INFO']
+        fail_msg: 'The role changed or removed 85-logging.conf'
 
-    - name: Verify | Assert ChallengeResponseAuthentication is removed
+    # The template keeps the replaced file (the distribution's) as a backup
+    - name: Verify | Find backups of sshd_config
+      ansible.builtin.find:
+        paths: /etc/ssh
+        patterns: 'sshd_config.*~'
+      register: __openssh_sshd_config_backups
+
+    - name: Verify | Assert a backup of the replaced sshd_config exists
       ansible.builtin.assert:
         that:
-          - "'ChallengeResponseAuthentication' not in (__openssh_auth_content.content | b64decode)"
-        fail_msg: 'Deprecated ChallengeResponseAuthentication still present'
+          - __openssh_sshd_config_backups.matched >= 1
+        fail_msg: 'No backup of the replaced sshd_config in /etc/ssh'
+
+    - name: Verify | Stat match blocks drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/90-match.conf
+      register: __openssh_match_stat
+
+    - name: Verify | Assert match blocks drop-in
+      ansible.builtin.assert:
+        that:
+          - __openssh_match_stat.stat.exists
+          - __openssh_match_stat.stat.mode == '0600'
+        fail_msg: '90-match.conf missing or not 0600'
 
     #
-    # Authorized Keys Command
+    # Effective Configuration (sshd -T)
     #
+
+    - name: Verify | Get effective sshd configuration
+      ansible.builtin.command:
+        cmd: 'sshd -T -C user={{ item }},host=localhost,addr=127.0.0.1'
+      register: __openssh_effective
+      changed_when: false
+      loop:
+        - 'root'
+        - 'testdeploy'
+        - 'sftptest'
+
+    # sshd -T prints keywords in lower case on OpenSSH up to 10.0 and in
+    # their documented case later; compare in lower case
+    - name: Verify | Set effective configuration lines
+      ansible.builtin.set_fact:
+        __openssh_effective_root: '{{ __openssh_effective.results[0].stdout_lines | map("lower") | list }}'
+        __openssh_effective_testdeploy: '{{ __openssh_effective.results[1].stdout_lines | map("lower") | list }}'
+        __openssh_effective_sftptest: '{{ __openssh_effective.results[2].stdout_lines | map("lower") | list }}'
+        __openssh_expected_accept_env: >-
+          {{ (['LANG', 'LC_*'] + __openssh_server_accept_env) | map('lower') | unique | list }}
+
+    # 05-foreign.conf from the converge sets PermitRootLogin yes,
+    # PasswordAuthentication yes, X11Forwarding yes and LogLevel DEBUG3, the
+    # leftover 85-logging.conf LogLevel INFO
+    - name: Verify | Assert the role's global settings are effective
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in __openssh_effective_root"
+          - "'passwordauthentication no' in __openssh_effective_root"
+          - "'x11forwarding no' in __openssh_effective_root"
+          - "'loglevel verbose' in __openssh_effective_root"
+          - "'maxauthtries 3' in __openssh_effective_root"
+          - "'kbdinteractiveauthentication no' in __openssh_effective_root"
+          - "'usepam yes' in __openssh_effective_root"
+          - "'allowtcpforwarding no' in __openssh_effective_root"
+          - "'allowagentforwarding no' in __openssh_effective_root"
+          - "'syslogfacility ' ~ (__openssh_server_syslog_facility | lower) in __openssh_effective_root"
+          - "'clientaliveinterval 300' in __openssh_effective_root"
+          - "'clientalivecountmax 3' in __openssh_effective_root"
+          - "'banner /etc/ssh/banner' in __openssh_effective_root"
+          - "'allowgroups wheel' in __openssh_effective_root"
+          - "'allowgroups sudo' in __openssh_effective_root"
+          - "'subsystem sftp ' ~ __openssh_sftp_server in __openssh_effective_root"
+          - "'kexalgorithms curve25519-sha256,curve25519-sha256@libssh.org' in __openssh_effective_root"
+          - "'ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com' in __openssh_effective_root"
+          - "'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' in __openssh_effective_root"
+          - >-
+            __openssh_effective_root
+            | select('match', 'hostkeyalgorithms .*ssh-ed25519.*rsa-sha2-512') | list | length == 1
+        fail_msg: >-
+          A role setting is not effective: {{ __openssh_effective_root | to_json }}
+
+    # 05-foreign.conf still adds what the role leaves unset, and the
+    # additive keywords of 06-foreign-additive.conf add up with the role's:
+    # the limit of the layout, which the role warns about
+    - name: Verify | Assert drop-ins add settings the role leaves unset
+      ansible.builtin.assert:
+        that:
+          - "'permituserrc no' in __openssh_effective_root"
+          - "'allowgroups foreigners' in __openssh_effective_root"
+          - "'allowgroups wheel' in __openssh_effective_root"
+          - "'allowgroups sudo' in __openssh_effective_root"
+          - "'allowusers foreigner' in __openssh_effective_root"
+          - "'port 22' in __openssh_effective_root"
+          - "'port 2222' in __openssh_effective_root"
+        fail_msg: >-
+          PermitUserRC from 05-foreign.conf or Port, AllowUsers or AllowGroups
+          from 06-foreign-additive.conf is not effective:
+          {{ __openssh_effective_root | select('match', '(permituserrc|allowgroups|allowusers|port) ')
+             | list | to_json }}
+
+    # The distribution's AcceptEnv (Debian) and the extra line of the converge
+    - name: Verify | Assert AcceptEnv
+      ansible.builtin.assert:
+        that:
+          - >-
+            __openssh_effective_root | select('match', 'acceptenv ') | map('regex_replace', '^acceptenv ', '')
+            | unique | sort == __openssh_expected_accept_env | sort
+        fail_msg: >-
+          AcceptEnv is {{ __openssh_effective_root | select('match', 'acceptenv ') | list | to_json }},
+          expected {{ __openssh_expected_accept_env | to_json }}
+
+    - name: Verify | Assert RequiredRSASize on supported platforms
+      ansible.builtin.assert:
+        that:
+          - "'requiredrsasize 3072' in __openssh_effective_root"
+        fail_msg: 'RequiredRSASize 3072 not effective on a supported platform'
+      when: __openssh_required_rsa_size_supported | bool
+
+    - name: Verify | Assert RequiredRSASize absent on unsupported platforms
+      ansible.builtin.assert:
+        that:
+          - __openssh_sshd_config_directives | select('match', 'RequiredRSASize') | list | length == 0
+        fail_msg: 'RequiredRSASize written although the platform does not support it'
+      when: not (__openssh_required_rsa_size_supported | bool)
 
     # On Arch Linux systemd ships 20-systemd-userdb.conf, which sets its own
     # AuthorizedKeysCommand. Without it the check below would pass trivially.
@@ -128,142 +278,223 @@
         fail_msg: 'systemd userdb drop-in missing, the override test is meaningless'
       when: ansible_facts['os_family'] == 'Archlinux'
 
-    - name: Verify | Get effective sshd configuration
-      ansible.builtin.command:
-        cmd: sshd -T -C user=root,host=localhost,addr=127.0.0.1
-      register: __openssh_effective_config
-      changed_when: false
-
     - name: Verify | Assert no authorized keys command is effective
       ansible.builtin.assert:
         that:
-          - "'authorizedkeyscommand none' in (__openssh_effective_config.stdout | lower)"
-          - "'authorizedkeyscommanduser none' in (__openssh_effective_config.stdout | lower)"
+          - "'authorizedkeyscommand /usr/bin/true' in __openssh_effective_root"
+          - "'authorizedkeyscommanduser nobody' in __openssh_effective_root"
         fail_msg: 'An AuthorizedKeysCommand is effective although none is configured'
 
-    #
-    # Crypto Config Content
-    #
+    # sshd only runs a command owned by root and not writable by group or
+    # others, and only as an existing user.
+    - name: Verify | Check the command that returns no keys
+      ansible.builtin.stat:
+        path: /usr/bin/true
+      register: __openssh_true_stat
 
-    - name: Verify | Read crypto config
+    - name: Verify | Check the user the command runs as
+      ansible.builtin.getent:
+        database: passwd
+        key: nobody
+
+    - name: Verify | Assert sshd can run the command
+      ansible.builtin.assert:
+        that:
+          - __openssh_true_stat.stat.exists
+          - __openssh_true_stat.stat.pw_name == 'root'
+          - not __openssh_true_stat.stat.wgrp
+          - not __openssh_true_stat.stat.woth
+        fail_msg: '/usr/bin/true is missing or not safe for AuthorizedKeysCommand'
+
+    # sshd -T reports 'none' as well; only a key login shows whether sshd
+    # logs an error for the command. The sshd under test reads the role's
+    # sshd_config with all drop-ins; its -o options come first and add port
+    # 2299 on 127.0.0.1 and the test user to the access lists. The addresses
+    # of the drop-ins add up as well, their ports stay with the running sshd.
+    # The authorized key logs in first: the rejected key starts a penalty
+    # for the address.
+    - name: Verify | Prepare the key login test
+      ansible.builtin.shell:
+        cmd: |
+          set -e
+          id akctest >/dev/null 2>&1 || useradd -m -s /bin/sh -p '*' akctest
+          install -d -m 0700 -o akctest -g akctest ~akctest/.ssh
+          rm -f /root/akc_ok /root/akc_ok.pub /root/akc_other /root/akc_other.pub
+          ssh-keygen -q -t ed25519 -N '' -f /root/akc_ok
+          ssh-keygen -q -t ed25519 -N '' -f /root/akc_other
+          install -m 0600 -o akctest -g akctest /root/akc_ok.pub ~akctest/.ssh/authorized_keys
+      changed_when: false
+
+    - name: Verify | Log in with an authorized and an unknown key
+      ansible.builtin.shell:
+        cmd: |
+          pid=/run/akc-sshd.pid
+          [ -s "$pid" ] && kill "$(cat "$pid")" && sleep 1
+          rm -f /root/akc-sshd.log "$pid"
+          # sshd only starts when called by its absolute path
+          "$(command -v sshd)" -f /etc/ssh/sshd_config -E /root/akc-sshd.log \
+            -o ListenAddress=127.0.0.1:2299 -o PidFile="$pid" \
+            -o AllowUsers=akctest -o AllowGroups=akctest || exit 1
+          # sshd writes the pid file once it listens
+          for _ in $(seq 50); do [ -s "$pid" ] && break; sleep 0.1; done
+          opts='-p 2299 -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10'
+          opts="$opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ssh $opts -i /root/akc_ok akctest@127.0.0.1 true; ok=$?
+          ssh $opts -i /root/akc_other akctest@127.0.0.1 true; other=$?
+          kill "$(cat "$pid")"
+          echo "ok=$ok other=$other"
+      register: __openssh_akc_login
+      changed_when: false
+
+    - name: Verify | Read the log of the sshd under test
       ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/30-crypto.conf
-      register: __openssh_crypto_content
+        src: /root/akc-sshd.log
+      register: __openssh_akc_log
 
-    - name: Verify | Assert crypto settings
+    - name: Verify | Assert key logins work without errors about the command
       ansible.builtin.assert:
         that:
-          - "'curve25519-sha256' in (__openssh_crypto_content.content | b64decode)"
-          - "'chacha20-poly1305@openssh.com' in (__openssh_crypto_content.content | b64decode)"
-          - "'hmac-sha2-512-etm@openssh.com' in (__openssh_crypto_content.content | b64decode)"
-        fail_msg: 'Crypto config incorrect'
-
-    - name: Verify | Assert auto-derived host key algorithms
-      ansible.builtin.assert:
-        that:
-          - "'ssh-ed25519' in (__openssh_crypto_content.content | b64decode)"
-          - "'rsa-sha2-512' in (__openssh_crypto_content.content | b64decode)"
-        fail_msg: 'Auto-derived host key algorithms missing'
-
-    - name: Verify | Assert RequiredRSASize on supported platforms
-      ansible.builtin.assert:
-        that:
-          - "'RequiredRSASize 3072' in (__openssh_crypto_content.content | b64decode)"
-        fail_msg: 'RequiredRSASize missing on supported platform'
-      when: >-
-        not (ansible_facts['os_family'] == 'RedHat'
-             and ansible_facts['distribution_major_version'] | int < 10)
-
-    - name: Verify | Assert RequiredRSASize absent on Rocky 9
-      ansible.builtin.assert:
-        that:
-          - "'RequiredRSASize' not in (__openssh_crypto_content.content | b64decode)"
-        fail_msg: 'RequiredRSASize should not be present on Rocky 9'
-      when: >-
-        ansible_facts['os_family'] == 'RedHat'
-        and ansible_facts['distribution_major_version'] | int < 10
-
-    #
-    # Access Control Content
-    #
-
-    - name: Verify | Read access config
-      ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/50-access.conf
-      register: __openssh_access_content
-
-    - name: Verify | Assert access control settings
-      ansible.builtin.assert:
-        that:
-          - "'AllowGroups wheel sudo' in (__openssh_access_content.content | b64decode)"
-        fail_msg: 'Access config incorrect'
-
-    #
-    # Session Config Content
-    #
-
-    - name: Verify | Read session config
-      ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/60-session.conf
-      register: __openssh_session_content
-
-    - name: Verify | Assert session settings
-      ansible.builtin.assert:
-        that:
-          - "'ClientAliveInterval 300' in (__openssh_session_content.content | b64decode)"
-          - "'ClientAliveCountMax 3' in (__openssh_session_content.content | b64decode)"
-          - "'Banner /etc/ssh/banner' in (__openssh_session_content.content | b64decode)"
-          - "'AcceptEnv LANG LC_*' in (__openssh_session_content.content | b64decode)"
-        fail_msg: 'Session config incorrect'
-
-    - name: Verify | Assert PrintLastLog absent on platforms where removed
-      ansible.builtin.assert:
-        that:
-          - "'PrintLastLog' not in (__openssh_session_content.content | b64decode)"
-        fail_msg: 'PrintLastLog should not be present on this platform'
-      when: >-
-        ansible_facts['os_family'] != 'RedHat'
-        or ansible_facts['distribution_major_version'] | int >= 10
-
-    #
-    # Forwarding Config Content
-    #
-
-    - name: Verify | Read forwarding config
-      ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/70-forwarding.conf
-      register: __openssh_fwd_content
-
-    - name: Verify | Assert forwarding disabled by default
-      ansible.builtin.assert:
-        that:
-          - "'AllowTcpForwarding no' in (__openssh_fwd_content.content | b64decode)"
-          - "'AllowAgentForwarding no' in (__openssh_fwd_content.content | b64decode)"
-          - "'X11Forwarding no' in (__openssh_fwd_content.content | b64decode)"
-        fail_msg: 'Forwarding should be disabled'
+          - "'ok=0 other=255' in __openssh_akc_login.stdout"
+          - "'accepted publickey for akctest' in __openssh_akc_log_text"
+          - "'authorizedkeyscommand' not in __openssh_akc_log_text"
+        fail_msg: >-
+          Key login test failed ({{ __openssh_akc_login.stdout }}), sshd log:
+          {{ __openssh_akc_log.content | b64decode }}
+      vars:
+        __openssh_akc_log_text: '{{ __openssh_akc_log.content | b64decode | lower }}'
 
     #
     # Match Blocks
     #
 
-    - name: Verify | Read match config
+    - name: Verify | Assert custom match block applies
+      ansible.builtin.assert:
+        that:
+          - "'maxauthtries 2' in __openssh_effective_testdeploy"
+          - "'passwordauthentication no' in __openssh_effective_testdeploy"
+        fail_msg: >-
+          Match User testdeploy is not effective: {{ __openssh_effective_testdeploy | to_json }}
+
+    - name: Verify | Assert SFTP chroot match block applies
+      ansible.builtin.assert:
+        that:
+          - "'chrootdirectory /home/%u' in __openssh_effective_sftptest"
+          - "'forcecommand internal-sftp' in __openssh_effective_sftptest"
+          - "'chrootdirectory none' in __openssh_effective_root"
+        fail_msg: >-
+          Match Group sftponly is not effective for sftptest only:
+          {{ __openssh_effective_sftptest | to_json }}
+
+    #
+    # rkhunter (system_configs_ssh)
+    #
+
+    # rkhunter reads PermitRootLogin from sshd_config itself; it used to warn
+    # about the distribution's file while the setting sat in a drop-in
+    - name: Verify | Stat rkhunter
+      ansible.builtin.stat:
+        path: /usr/bin/rkhunter
+      register: __openssh_rkhunter_bin
+
+    # The rkhunter of EPEL also reads sshd_config.d/* and takes the last
+    # PermitRootLogin line it finds, where sshd uses the first one. The
+    # deliberate PermitRootLogin yes of 05-foreign.conf would make it warn
+    # on EL only, so the file is moved aside for the check and put back in
+    # any case; the check then covers sshd_config and the other drop-ins.
+    - name: Verify | Run rkhunter SSH configuration check
+      when: __openssh_rkhunter_bin.stat.exists
+      block:
+        - name: Verify | Move the foreign drop-in with PermitRootLogin aside
+          ansible.builtin.command:
+            cmd: mv /etc/ssh/sshd_config.d/05-foreign.conf /root/05-foreign.conf
+            removes: /etc/ssh/sshd_config.d/05-foreign.conf
+
+        - name: Verify | Run rkhunter with the system_configs_ssh test
+          ansible.builtin.command:
+            cmd: rkhunter --check --enable system_configs_ssh --skip-keypress --nocolors --rwo
+          register: __openssh_rkhunter
+          changed_when: false
+          failed_when: false
+      always:
+        - name: Verify | Put the foreign drop-in with PermitRootLogin back
+          ansible.builtin.command:
+            cmd: mv /root/05-foreign.conf /etc/ssh/sshd_config.d/05-foreign.conf
+            removes: /root/05-foreign.conf
+
+    - name: Verify | Assert rkhunter reports no SSH warning
+      ansible.builtin.assert:
+        that:
+          - __openssh_rkhunter.rc == 0
+          - "'Warning' not in __openssh_rkhunter.stdout"
+        fail_msg: 'rkhunter: rc={{ __openssh_rkhunter.rc }} {{ __openssh_rkhunter.stdout }}'
+      when: __openssh_rkhunter_bin.stat.exists
+
+    - name: Verify | Assert rkhunter ran where it is packaged
+      ansible.builtin.assert:
+        that:
+          - __openssh_rkhunter_bin.stat.exists
+        fail_msg: 'rkhunter missing, the rkhunter check did not run'
+      when: >-
+        not (ansible_facts['os_family'] == 'RedHat'
+             and ansible_facts['distribution_major_version'] | int >= 10)
+
+    #
+    # Foreign Drop-ins
+    #
+
+    - name: Verify | Stat the symlinked foreign drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/08-foreign-link.conf
+      register: __openssh_foreign_link
+
+    - name: Verify | Assert the symlinked foreign drop-in is still a link
+      ansible.builtin.assert:
+        that:
+          - __openssh_foreign_link.stat.islnk
+          - __openssh_foreign_link.stat.lnk_source == '/root/foreign-link-target.conf'
+        fail_msg: '08-foreign-link.conf is no longer a link to /root/foreign-link-target.conf'
+
+    # The role warns about foreign drop-ins but never changes them; this
+    # also checks that the rkhunter check put 05-foreign.conf back
+    - name: Verify | Read foreign drop-ins
       ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/90-match.conf
-      register: __openssh_match_content
+        src: '{{ item.key }}'
+      register: __openssh_foreign_dropins
+      loop: '{{ __openssh_expected_foreign_dropins | dict2items }}'
+      loop_control:
+        label: '{{ item.key }}'
+      vars:
+        __openssh_expected_foreign_dropins:
+          /etc/ssh/sshd_config.d/05-foreign.conf:
+            - 'PermitRootLogin yes'
+            - 'PasswordAuthentication yes'
+            - 'X11Forwarding yes'
+            - 'LogLevel DEBUG3'
+            - 'PermitUserRC no'
+          /etc/ssh/sshd_config.d/06-foreign-additive.conf:
+            - '# Additive keywords set outside the role'
+            - 'port 2222'
+            - 'AllowUsers=foreigner'
+            - '  ALLOWGROUPS foreigners'
+            - 'Match User foreigner'
+            - '    DenyUsers foreigner'
+          /etc/ssh/sshd_config.d/07-foreign-match.conf:
+            - '# Port 2223 in a comment'
+            - 'Match User foreigner'
+            - '    AllowUsers foreigner'
+            - '    DenyGroups=nobody'
+            - '    allowusers other'
+          /root/foreign-link-target.conf:
+            - 'ListenAddress 0.0.0.0'
 
-    - name: Verify | Assert SFTP chroot match block
+    - name: Verify | Assert the role left the foreign drop-ins unchanged
       ansible.builtin.assert:
         that:
-          - "'Match Group sftponly' in (__openssh_match_content.content | b64decode)"
-          - "'ChrootDirectory /home/%u' in (__openssh_match_content.content | b64decode)"
-          - "'ForceCommand internal-sftp' in (__openssh_match_content.content | b64decode)"
-        fail_msg: 'SFTP chroot match block missing'
-
-    - name: Verify | Assert custom match block
-      ansible.builtin.assert:
-        that:
-          - "'Match User testdeploy' in (__openssh_match_content.content | b64decode)"
-        fail_msg: 'Custom match block missing'
+          - (item.content | b64decode).splitlines() == item.item.value
+        fail_msg: '{{ item.item.key }} was changed: {{ item.content | b64decode | to_json }}'
+      loop: '{{ __openssh_foreign_dropins.results }}'
+      loop_control:
+        label: '{{ item.item.key }}'
 
     #
     # SFTP Chroot Group
@@ -324,21 +555,6 @@
           - __openssh_rsa_key.stat.mode == '0600'
           - not __openssh_dsa_key.stat.exists
         fail_msg: 'Host key verification failed'
-
-    #
-    # ansible_managed Header
-    #
-
-    - name: Verify | Read network config for header check
-      ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/10-network.conf
-      register: __openssh_network_content
-
-    - name: Verify | Assert ansible_managed header
-      ansible.builtin.assert:
-        that:
-          - "'Ansible managed' in (__openssh_network_content.content | b64decode)"
-        fail_msg: 'ansible_managed header missing'
 
     #
     # Client Config

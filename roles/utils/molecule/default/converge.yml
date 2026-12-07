@@ -15,6 +15,7 @@
     # Disk usage
     utils_disk_dust_enabled: true
     utils_disk_duf_enabled: true
+    utils_disk_fdupes_enabled: true
 
     # Secrets / encryption
     utils_secrets_age_enabled: true

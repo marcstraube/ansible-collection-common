@@ -1,0 +1,250 @@
+#!/bin/bash
+{{ ansible_managed | default('Ansible managed') | comment }}
+#
+# Package vulnerability audit, started by package-audit.service
+#
+# Writes a text and a JSON report per run to the report directory and
+# delivers them by mail and webhook when configured. A failed audit sends a
+# failure notice through the same channels.
+#
+# Exit codes:
+#    0 - audit completed, report written and delivered
+#    1 - audit tool failed or its output was not understood, no report written
+#    2 - report written, but a delivery (mail, webhook) failed
+#   70 - the script itself failed
+
+set -euo pipefail
+trap 'script_failed "${LINENO}"' ERR
+umask 027
+
+# dnf translates the severity of the errata; the parsers need English output
+export LC_ALL=C.UTF-8
+
+REPORT_DIR={{ package_audit_report_dir | quote }}
+HOST=$(uname -n)
+STAMP=$(date +%Y%m%d-%H%M%S)
+DATE=$(date --iso-8601=seconds)
+REPORT_TXT="${REPORT_DIR}/package-audit-${STAMP}.txt"
+REPORT_JSON="${REPORT_DIR}/package-audit-${STAMP}.json"
+TOOL={{ __package_audit_tool_label | quote }}
+
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK}"' EXIT
+
+# Runs the audit tool, through PACKAGE_AUDIT_PROXY (environment file) when set
+run_tool() {
+    if [[ -n "${PACKAGE_AUDIT_PROXY:-}" ]]; then
+        http_proxy="${PACKAGE_AUDIT_PROXY}" https_proxy="${PACKAGE_AUDIT_PROXY}" \
+            HTTP_PROXY="${PACKAGE_AUDIT_PROXY}" HTTPS_PROXY="${PACKAGE_AUDIT_PROXY}" \
+            "$@"
+    else
+        "$@"
+    fi
+}
+{% if package_audit_email_enabled | bool %}
+
+# Mails a file: send_mail SUBJECT FILE
+send_mail() {
+    if ! command -v mail >/dev/null 2>&1; then
+        echo "package-audit: mail command not found, no mail sent" >&2
+        return 1
+    fi
+    if ! mail -s "$1" {{ package_audit_email_to | quote }} < "$2"; then
+        echo "package-audit: sending the mail failed" >&2
+        return 1
+    fi
+}
+{% endif %}
+{% if package_audit_webhook_enabled | bool %}
+
+# URL, Authorization header and proxy come from the environment file and go
+# to curl as a configuration on a pipe, so they never show in the process list
+curl_quote() {
+    local value=${1//\\/\\\\}
+    printf '"%s"' "${value//\"/\\\"}"
+}
+
+webhook_config() {
+    printf 'url = %s\n' "$(curl_quote "${PACKAGE_AUDIT_WEBHOOK_URL}")"
+    if [[ -n "${PACKAGE_AUDIT_WEBHOOK_AUTHORIZATION:-}" ]]; then
+        printf 'header = %s\n' "$(curl_quote "Authorization: ${PACKAGE_AUDIT_WEBHOOK_AUTHORIZATION}")"
+    fi
+    if [[ -n "${PACKAGE_AUDIT_WEBHOOK_PROXY:-}" ]]; then
+        printf 'proxy = %s\n' "$(curl_quote "${PACKAGE_AUDIT_WEBHOOK_PROXY}")"
+    else
+        printf 'noproxy = "*"\n'
+    fi
+}
+
+# POSTs a JSON file to the webhook: send_webhook FILE
+send_webhook() {
+    if [[ -z "${PACKAGE_AUDIT_WEBHOOK_URL:-}" ]]; then
+        echo "package-audit: PACKAGE_AUDIT_WEBHOOK_URL is not set, no webhook request sent" >&2
+        return 1
+    fi
+    if ! curl --silent --show-error --fail --max-time 60 --retry 2 \
+            --config <(webhook_config) \
+            --header 'Content-Type: application/json' \
+            --data-binary @"$1" --output /dev/null; then
+        echo "package-audit: the webhook request failed" >&2
+        return 1
+    fi
+}
+{% endif %}
+
+# Sends a failure notice through the configured channels (best effort, the
+# exit code stays the one of the failure): notify_failure REASON
+notify_failure() {
+{% if package_audit_email_enabled | bool or package_audit_webhook_enabled | bool %}
+    trap - ERR
+    set +e
+    local notice="${WORK}/failure"
+    printf 'Package audit FAILED on %s\nDate:   %s\nTool:   %s\nReason: %s\n\nSee: journalctl -u package-audit.service\n' \
+        "${HOST}" "${DATE}" "${TOOL}" "$1" > "${notice}.txt"
+{% if package_audit_email_enabled | bool %}
+    send_mail {{ package_audit_email_subject | quote }}": audit FAILED on ${HOST}" "${notice}.txt"
+{% endif %}
+{% if package_audit_webhook_enabled | bool %}
+    if jq -n --arg host "${HOST}" --arg date "${DATE}" --arg tool "${TOOL}" --arg reason "$1" \
+            '{host: $host, date: $date, tool: $tool, status: "failed", reason: $reason}' \
+            > "${notice}.json"; then
+        send_webhook "${notice}.json"
+    fi
+{% endif %}
+{% else %}
+    : "$1"
+{% endif %}
+}
+
+audit_failed() {
+    echo "package-audit: $1, no report written" >&2
+    notify_failure "$1"
+    exit 1
+}
+
+script_failed() {
+    echo "package-audit: command failed in line $1" >&2
+    notify_failure "the audit script failed in line $1"
+    exit 70
+}
+
+echo "Starting package audit at $(date)"
+
+# Every tool's output becomes a list of issues:
+#   {"id", "packages": [...], "severity" (or null), "fixed": bool, "cves": [...]}
+{% if __package_audit_tool == 'arch-audit' %}
+# arch-audit (Arch Linux Security Tracker): one entry per advisory group (AVG)
+{% if package_audit_only_fixed | bool %}
+SCOPE='fixed issues only (Arch Linux Security Tracker)'
+run_tool arch-audit --json --upgradable > "${WORK}/raw" \
+    || audit_failed "arch-audit failed"
+{% else %}
+SCOPE='fixed and unfixed issues (Arch Linux Security Tracker)'
+run_tool arch-audit --json > "${WORK}/raw" \
+    || audit_failed "arch-audit failed"
+{% endif %}
+jq '[.[] | {id: .name, packages: .packages, severity: .severity,
+            fixed: (.fixed != null), cves: .issues}]' \
+    "${WORK}/raw" > "${WORK}/issues" \
+    || audit_failed "the output of arch-audit is not the expected JSON"
+{% elif __package_audit_tool == 'debsecan' %}
+# debsecan (Debian Security Tracker): one line per vulnerability and binary
+# package, 'ID PACKAGE' with an optional '(fixed, remotely exploitable,
+# <urgency> urgency, obsolete)'; grouped per vulnerability
+SUITE={{ package_audit_debsecan_suite | default(ansible_facts['distribution_release'], true) | quote }}
+{% if package_audit_only_fixed | bool %}
+SCOPE="fixed issues only (Debian Security Tracker, suite ${SUITE})"
+run_tool debsecan --suite "${SUITE}" --format summary --only-fixed > "${WORK}/raw" \
+    || audit_failed "debsecan failed"
+{% else %}
+SCOPE="fixed and unfixed issues (Debian Security Tracker, suite ${SUITE})"
+run_tool debsecan --suite "${SUITE}" --format summary > "${WORK}/raw" \
+    || audit_failed "debsecan failed"
+{% endif %}
+jq -R -s '
+    def line_re: "^(?<id>\\S+) (?<package>\\S+)(?: \\((?<notes>[^)]*)\\))?$";
+    [split("\n")[] | select(length > 0)
+     | if test(line_re) then capture(line_re)
+       else error("unexpected debsecan line: " + .) end
+     | (.notes // "" | split(", ")) as $notes
+     | {id, package,
+        severity: ([$notes[] | select(endswith(" urgency"))
+                    | rtrimstr(" urgency")] | first),
+        fixed: any($notes[]; . == "fixed")}]
+    | group_by(.id)
+    | map({id: .[0].id, packages: (map(.package) | unique),
+           severity: .[0].severity, fixed: any(.[]; .fixed),
+           cves: (if .[0].id | startswith("CVE-") then [.[0].id] else [] end)})' \
+    "${WORK}/raw" > "${WORK}/issues" \
+    || audit_failed "the output of debsecan is not in the expected format"
+{% elif __package_audit_tool == 'dnf' %}
+# dnf updateinfo (errata of the distribution): only advisories with an
+# available update, one line per advisory and updated package,
+# 'ADVISORY SEVERITY/Sec. PACKAGE-NEVRA'; grouped per advisory
+SCOPE='issues with an available update (security errata of the distribution)'
+# Without cached metadata dnf downloads the current errata; otherwise it
+# would use metadata up to metadata_expire (6h to 14d per repository) old
+dnf --quiet clean metadata > /dev/null \
+    || audit_failed "dnf clean metadata failed"
+run_tool dnf --quiet updateinfo list --security > "${WORK}/raw" \
+    || audit_failed "dnf updateinfo failed"
+jq -R -s '
+    def line_re: "^(?<id>\\S+)\\s+(?:(?<severity>[^\\s/]*)/)?Sec\\.\\s+(?<package>\\S+)$";
+    [split("\n")[] | select(length > 0)
+     | if test(line_re) then capture(line_re)
+       else error("unexpected dnf updateinfo line: " + .) end]
+    | group_by(.id)
+    | map({id: .[0].id, packages: (map(.package) | unique),
+           severity: (.[0].severity | if . == "" then null else . end),
+           fixed: true, cves: []})' \
+    "${WORK}/raw" > "${WORK}/issues" \
+    || audit_failed "the output of dnf updateinfo is not in the expected format"
+{% endif %}
+
+jq --arg host "${HOST}" --arg date "${DATE}" --arg tool "${TOOL}" --arg scope "${SCOPE}" \
+    '{host: $host, date: $date, tool: $tool, scope: $scope, status: "ok",
+      count: length, issues: .}' \
+    "${WORK}/issues" > "${WORK}/report.json"
+jq -r '"Package vulnerability report for \(.host)",
+       "Date:   \(.date)",
+       "Tool:   \(.tool)",
+       "Scope:  \(.scope)",
+       "Issues: \(.count)",
+       "",
+       (.issues[] | "\(.id)  \(.severity // "-")  \(if .fixed then "fixed" else "unfixed" end)  \(.packages | join(", "))")' \
+    "${WORK}/report.json" > "${WORK}/report.txt"
+COUNT=$(jq '.count' "${WORK}/report.json")
+
+mv "${WORK}/report.json" "${REPORT_JSON}"
+mv "${WORK}/report.txt" "${REPORT_TXT}"
+echo "Package audit found ${COUNT} issue(s), reports: ${REPORT_TXT} ${REPORT_JSON}"
+{% if package_audit_email_enabled | bool or package_audit_webhook_enabled | bool %}
+
+DELIVERY_FAILED=0
+{% if package_audit_deliver_on_issues_only | bool %}
+if [[ "${COUNT}" -gt 0 ]]; then
+{% else %}
+if true; then
+{% endif %}
+{% if package_audit_email_enabled | bool %}
+    send_mail {{ package_audit_email_subject | quote }}": ${COUNT} issue(s) on ${HOST}" "${REPORT_TXT}" \
+        || DELIVERY_FAILED=1
+{% endif %}
+{% if package_audit_webhook_enabled | bool %}
+    send_webhook "${REPORT_JSON}" || DELIVERY_FAILED=1
+{% endif %}
+fi
+{% endif %}
+
+# Rotate old reports
+find "${REPORT_DIR}" -maxdepth 1 -type f \
+    \( -name 'package-audit-*.txt' -o -name 'package-audit-*.json' \) \
+    -mtime +{{ package_audit_report_retention_days | int }} -delete
+
+echo "Package audit finished at $(date)"
+{% if package_audit_email_enabled | bool or package_audit_webhook_enabled | bool %}
+if [[ "${DELIVERY_FAILED}" -ne 0 ]]; then
+    exit 2
+fi
+{% endif %}
+exit 0

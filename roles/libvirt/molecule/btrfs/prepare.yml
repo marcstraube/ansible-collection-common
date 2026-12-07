@@ -1,0 +1,113 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_disk_dir: '/var/lib/molecule-libvirt'
+
+  tasks:
+    #
+    # Package Cache
+    #
+
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      retries: 3
+      delay: 5
+
+    # A kernel upgrade removes the modules of the running kernel; loop, btrfs
+    # and the bridge of the default network are loaded on demand, so boot the
+    # new kernel.
+    - name: Prepare | Check modules of the running kernel
+      ansible.builtin.stat:
+        path: '/usr/lib/modules/{{ ansible_facts["kernel"] }}'
+      register: __prepare_kernel_modules
+
+    - name: Prepare | Reboot into the upgraded kernel
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when: not __prepare_kernel_modules.stat.exists
+
+    # btrfs-progs for the fixture, e2fsprogs for lsattr in verify.yml
+    - name: Prepare | Install BTRFS and attribute tools
+      ansible.builtin.package:
+        name:
+          - btrfs-progs
+          - e2fsprogs
+        state: present
+      retries: 3
+      delay: 5
+
+    #
+    # BTRFS Filesystem
+    #
+
+    # Loop-backed BTRFS filesystem on /var/lib/libvirt, mounted before the
+    # role installs the packages, so they create the image directory on it.
+    # It is not the root filesystem, so the subvolume is nested in place.
+    - name: Prepare | Create test disk directory
+      ansible.builtin.file:
+        path: '{{ __prepare_disk_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Prepare | Create sparse disk image
+      ansible.builtin.command:
+        cmd: 'truncate --size 1G {{ __prepare_disk_dir }}/btrfs.img'
+        creates: '{{ __prepare_disk_dir }}/btrfs.img'
+
+    - name: Prepare | Create BTRFS filesystem on the disk image
+      community.general.filesystem:
+        fstype: btrfs
+        dev: '{{ __prepare_disk_dir }}/btrfs.img'
+
+    - name: Prepare | Mount the BTRFS filesystem on /var/lib/libvirt
+      ansible.posix.mount:
+        path: '/var/lib/libvirt'
+        src: '{{ __prepare_disk_dir }}/btrfs.img'
+        fstype: btrfs
+        opts: loop
+        state: mounted
+
+    - name: Prepare | Set owner and mode of /var/lib/libvirt
+      ansible.builtin.file:
+        path: '/var/lib/libvirt'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    #
+    # Existing Image Directories
+    #
+
+    # Empty image directory of a custom pool with its own owner and mode
+    - name: Prepare | Create custom image directory
+      ansible.builtin.file:
+        path: '/var/lib/libvirt/custom'
+        state: directory
+        owner: nobody
+        group: nobody
+        mode: '0750'
+
+    # Image directory of a pool that already holds an image
+    - name: Prepare | Create populated image directory
+      ansible.builtin.file:
+        path: '/var/lib/libvirt/populated'
+        state: directory
+        owner: root
+        group: root
+        mode: '0711'
+
+    - name: Prepare | Put an image into the populated directory
+      ansible.builtin.copy:
+        content: "image\n"
+        dest: '/var/lib/libvirt/populated/guest.qcow2'
+        owner: root
+        group: root
+        mode: '0600'

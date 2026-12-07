@@ -1,0 +1,23 @@
+---
+# After a failed or missing reload (__verify_apparmor_case), the next run
+# reloads the profile once and clears the marker, although the rules did
+# not change.
+- name: Verify | Read the calls of apparmor_parser after the repeated run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_repeated_log
+
+- name: Verify | Stat the pending reload after the repeated run
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_repeated
+
+- name: Verify | Assert the pending reload ran
+  ansible.builtin.assert:
+    that:
+      - __php_apparmor_deployed is not changed
+      - __php_apparmor_removed is not changed
+      - __php_apparmor_reload is changed
+      - (__verify_apparmor_repeated_log.content | b64decode).splitlines() | last == __verify_apparmor_reload
+      - not __verify_apparmor_repeated.stat.exists
+    fail_msg: '{{ __verify_apparmor_case }}: {{ __verify_apparmor_repeated_log.content | b64decode }}'

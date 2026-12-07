@@ -670,27 +670,148 @@
           Unexpected login environment: basicuser '{{ users_environment_basicuser.stdout }}',
           devuser '{{ users_environment_devuser.stdout }}'
 
-    - name: Verify | Run environment tasks with an invalid name  # noqa: role-name[path]
+    - name: Verify | Checksum environment file before invalid names
+      ansible.builtin.stat:
+        path: /etc/profile.d/users-environment.sh
+      register: users_environment_file_before
+
+    - name: Verify | Run users role with invalid environment names
       block:
-        - name: Verify | Include environment tasks with an invalid name  # noqa: role-name[path]
+        - name: Verify | Include users role with invalid environment names  # noqa: role-name[path]
           ansible.builtin.include_role:
             name: '{{ playbook_dir }}/../..'
-            tasks_from: environment.yml
           vars:
             users_list:
-              - name: 'basicuser'
+              - name: 'badenvuser'
                 environment:
                   'BAD-NAME': 'value'
+                  # A trailing newline must not pass the name check
+                  "TRAILING_NL\n": 'value'
 
-        - name: Verify | Fail when the invalid name was accepted
+        - name: Verify | Fail when the invalid names were accepted
           ansible.builtin.fail:
             msg: 'users environment accepted an invalid variable name'
       rescue:
-        - name: Verify | Check the invalid name was rejected by the assert
+        - name: Verify | Check the invalid names were rejected by the assert
           ansible.builtin.assert:
             that:
+              - "'Validate environment variable names' in ansible_failed_task.name"
+              - ansible_failed_result.msg is search('users_list environment. BAD-NAME, TRAILING_NL')
               - ansible_failed_result.msg is search('not valid shell variable names')
             fail_msg: 'Unexpected failure: {{ ansible_failed_result.msg }}'
+
+    - name: Verify | Look up the user of the rejected environment names
+      ansible.builtin.command:
+        cmd: getent passwd badenvuser
+      register: badenvuser_entry
+      changed_when: false
+      failed_when: badenvuser_entry.rc not in [0, 2]
+
+    - name: Verify | Checksum environment file after invalid names
+      ansible.builtin.stat:
+        path: /etc/profile.d/users-environment.sh
+      register: users_environment_file_after
+
+    - name: Verify | Check the invalid names stopped the role before any change
+      ansible.builtin.assert:
+        that:
+          - badenvuser_entry.rc == 2
+          - users_environment_file_after.stat.checksum == users_environment_file_before.stat.checksum
+        fail_msg: >-
+          The role created badenvuser or changed /etc/profile.d/users-environment.sh
+          although the environment names were rejected
+
+    #
+    # Umask Verification
+    #
+
+    - name: Verify | Read umask in the login shell of the configured user
+      ansible.builtin.command:
+        cmd: su - umaskuser -s /bin/bash -c umask
+      register: users_umask_umaskuser
+      changed_when: false
+
+    - name: Verify | Read umask in the login shell of another user
+      ansible.builtin.command:
+        cmd: su - devuser -s /bin/bash -c umask
+      register: users_umask_devuser
+      changed_when: false
+
+    - name: Verify | Check umask applies to the configured user only
+      ansible.builtin.assert:
+        that:
+          - users_umask_umaskuser.stdout == '0027'
+          - users_umask_devuser.stdout != '0027'
+        fail_msg: >-
+          Unexpected login umask: umaskuser '{{ users_umask_umaskuser.stdout }}',
+          devuser '{{ users_umask_devuser.stdout }}'
+
+    - name: Verify | Create a file and a directory in the login shell of the configured user
+      ansible.builtin.command:
+        cmd: >-
+          su - umaskuser -s /bin/bash -c
+          'rm -rf ~/umask-file ~/umask-dir; touch ~/umask-file; mkdir ~/umask-dir;
+          stat -c %a ~/umask-file ~/umask-dir; rm -rf ~/umask-file ~/umask-dir'
+      register: users_umask_modes
+      changed_when: false
+
+    - name: Verify | Check new file and directory modes follow the umask
+      ansible.builtin.assert:
+        that:
+          - users_umask_modes.stdout_lines == ['640', '750']
+        fail_msg: "Unexpected modes (file, directory): {{ users_umask_modes.stdout_lines | join(', ') }}"
+
+    - name: Verify | Checksum environment file before invalid umask values
+      ansible.builtin.stat:
+        path: /etc/profile.d/users-environment.sh
+      register: users_umask_file_before
+
+    - name: Verify | Run users role with invalid umask values
+      block:
+        - name: Verify | Include users role with invalid umask values  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            users_list:
+              # An unquoted 0027 reaches the role as the integer 23
+              - name: 'badumaskuser'
+                umask: 23
+              - name: 'basicuser'
+                umask: '0028'
+              - name: 'devuser'
+                umask: '027'
+
+        - name: Verify | Fail when invalid umask values were accepted
+          ansible.builtin.fail:
+            msg: 'users umask accepted an integer or a non-octal value'
+      rescue:
+        - name: Verify | Check invalid umask values were rejected by the assert
+          ansible.builtin.assert:
+            that:
+              - "'Validate umask values' in ansible_failed_task.name"
+              - ansible_failed_result.msg is search('users_list umask: badumaskuser, basicuser not a quoted')
+            fail_msg: 'Unexpected failure: {{ ansible_failed_result.msg }}'
+
+    - name: Verify | Look up the user of the rejected umask value
+      ansible.builtin.command:
+        cmd: getent passwd badumaskuser
+      register: badumaskuser_entry
+      changed_when: false
+      failed_when: badumaskuser_entry.rc not in [0, 2]
+
+    - name: Verify | Checksum environment file after invalid umask values
+      ansible.builtin.stat:
+        path: /etc/profile.d/users-environment.sh
+      register: users_umask_file_after
+
+    - name: Verify | Check invalid umask values stopped the role before any change
+      ansible.builtin.assert:
+        that:
+          - badumaskuser_entry.rc == 2
+          - users_umask_file_after.stat.checksum == users_umask_file_before.stat.checksum
+        fail_msg: >-
+          The role created badumaskuser or changed /etc/profile.d/users-environment.sh
+          although the umask values were rejected
 
     - name: Verify | Run environment tasks without environment entries  # noqa: role-name[path]
       ansible.builtin.include_role:
