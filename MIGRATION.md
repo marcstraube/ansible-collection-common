@@ -15,6 +15,8 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v3.3.0 - 2026-12-07
+
 ### `openssh` — the role writes `sshd_config` as a whole
 
 The role now templates `/etc/ssh/sshd_config` (mode `0600`) with all of its
