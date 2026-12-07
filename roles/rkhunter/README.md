@@ -14,9 +14,9 @@ scheduled scans, and supports per-OS package manager detection.
 - ansible-core >= 2.19
 - **Arch Linux**: Package in `extra` repository
 - **Debian Trixie**: Package in `main` repository
-- **Rocky 9**: Package in EPEL repository (requires `epel-release`); the role
-  also installs `file`, which the EPEL package does not pull in and without
-  which rkhunter skips the script and hidden file checks
+- **EL 9 / EL 10**: Package in EPEL repository (requires `epel-release`); the
+  role also installs `file`, which the EPEL package does not pull in and
+  without which rkhunter skips the script and hidden file checks
 
 All platforms ship rkhunter 1.4.6 (final upstream release).
 
@@ -27,9 +27,7 @@ All platforms ship rkhunter 1.4.6 (final upstream release).
 | Arch Linux                |                          |
 | Debian Trixie             |                          |
 | EL 9 (Rocky, Alma, RHEL)  | Requires EPEL repository |
-
-**Note:** Rocky Linux 10 / EL 10 is not supported -- rkhunter is not available
-in EPEL 10.
+| EL 10 (Rocky, Alma, RHEL) | Requires EPEL repository |
 
 Other distributions in the same os_family (EndeavourOS, Manjaro, Ubuntu, Mint,
 Fedora) should work but are not actively tested. Use distro-specific vars
@@ -101,7 +99,7 @@ scripts changes the configuration and runs `rkhunter --propupd`.
 |---------------|---------------------------------------------------------|---------------------------------|
 | Arch Linux    | `egrep`, `fgrep`, `ldd`                                 | `/etc/.updated`, krb5 man pages |
 | Debian Trixie | `egrep`, `fgrep`, `ldd`, `which.debianutils`, `adduser` | `/etc/.updated`                 |
-| EL 9          | `egrep`, `fgrep`, `ldd`                                 | `/etc/.updated`, krb5 man pages |
+| EL 9 / EL 10  | `egrep`, `fgrep`, `ldd`                                 | `/etc/.updated`, krb5 man pages |
 
 The krb5 man pages are `/usr/share/man/man5/.k5identity.5.gz` and
 `/usr/share/man/man5/.k5login.5.gz`; `/etc/.updated` is written by
@@ -193,7 +191,7 @@ cd roles/rkhunter
 molecule test
 ```
 
-Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9
+Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
 
 ## Notes
 
@@ -221,7 +219,6 @@ Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9
 - `rkhunter --propupd` runs automatically as a handler when the config changes
 - Debian's built-in cron job (`/etc/default/rkhunter`) is disabled in favor of the systemd timer
 - BTRFS: NoCOW attribute is set on `/var/lib/rkhunter/db` when on BTRFS filesystem
-- Rocky Linux 10 / EL 10 is not supported (rkhunter not available in EPEL 10)
 
 ## References
 
