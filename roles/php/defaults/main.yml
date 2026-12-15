@@ -284,11 +284,11 @@ php_composer_enabled: false
 # elsewhere the distribution package is installed. A channel such as
 # 'latest-stable' or 'latest-2.2.x' (LTS, PHP 5.3 to 7.2) follows upstream,
 # with php_composer_checksum set to the matching .sha256sum URL.
-php_composer_version: '2.11.3'
+php_composer_version: '2.11.4'
 
 # SHA-256 checksum of composer.phar of php_composer_version, set together
 # with it: 'sha256:<hash>' or 'sha256:<url of the .sha256sum file>'
-php_composer_checksum: 'sha256:04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec'
+php_composer_checksum: 'sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de'
 
 # Optional HTTP(S) proxy for the composer.phar download — applied as
 # HTTPS_PROXY/HTTP_PROXY env vars on the download task. Required in networks
